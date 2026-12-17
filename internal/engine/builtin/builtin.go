@@ -142,7 +142,7 @@ func RegisterDefaults() {
 	register("salutejazz", authSaluteJazz.New())
 	register("vkcalls", authVKCalls.New())
 	register("vkteams", authVkTeams.New()) // ai-generated: the VK Teams guest chain
-	register("myteam", authVkTeams.New())  // ai-generated: alias of vkteams; the app and the Rust core carry the carrier as myteam
+	register("myteam", authVkTeams.New())  // ai-generated: alias; the app and the Rust core name it myteam
 	register("mtslink", authMtsLink.New())
 	register("dion", authDion.New())
 	register("ktalk", authKtalk.New())

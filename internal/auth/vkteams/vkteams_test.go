@@ -101,7 +101,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeReply(w, code, reply)
 	default:
 		g.t.Errorf("the provider asked for %s %s, which the web client never does", r.Method, r.URL.Path)
-		http.Error(w, "not acceptible", http.StatusNotAcceptable)
+		http.Error(w, "not acceptable", http.StatusNotAcceptable)
 	}
 }
 
@@ -111,7 +111,7 @@ func (g *gateway) apiAnswer(path string, body []byte) (int, string) {
 	switch path {
 	case stageGuest:
 		var req struct {
-			ReqID  string `json:"reqId"`
+			ReqID  string `json:"reqId"` //nolint:tagliatelle // the service's camelCase wire name
 			Params struct {
 				Name   string   `json:"name"`
 				Scopes []string `json:"scopes"`
@@ -447,7 +447,7 @@ func TestRepliesThatNameNothingAreIncomplete(t *testing.T) {
 			return g.apiAnswer(path, body)
 		}
 		if name == "no session key" || name == "no endpoint" {
-			g.fbFn = func(method string, _ url.Values) (int, string) {
+			g.fbFn = func(_ string, _ url.Values) (int, string) {
 				return http.StatusOK, `{"uid":"1"}`
 			}
 		}

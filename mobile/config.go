@@ -568,7 +568,7 @@ func validateDNSEntry(entry string) error {
 // here cannot be selected at all.
 func supportedProvider(provider string) bool {
 	switch provider {
-	case "jitsi", "telemost", "wbstream", "salutejazz", "vkcalls", "mtslink", "dion", "ktalk", "max", providerNone:
+	case "jitsi", "telemost", "wbstream", "salutejazz", "vkcalls", "mtslink", "dion", "ktalk", "max", "vkteams", "myteam", providerNone:
 		return true
 	default:
 		return false

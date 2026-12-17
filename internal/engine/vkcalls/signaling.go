@@ -95,7 +95,7 @@ var (
 	}
 	vkTeamsProfile = clientProfile{
 		clientType: "VK_TEAMS", appVersion: "0.0.0", version: "6",
-		capabilities: "253F", origin: "https://myteam.mail.ru", selfKey: "peerId",
+		capabilities: "253F", origin: "https://myteam.mail.ru", selfKey: fieldPeerID,
 		mediaSettings: map[string]any{
 			"isAudioEnabled": false, "isVideoEnabled": false,
 			"isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false,

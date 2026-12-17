@@ -72,16 +72,26 @@ const (
 	stageJoin      = "vchat.joinConversationByLink"
 	contentJSON    = "application/json"
 	contentForm    = "application/x-www-form-urlencoded"
+	keyReqID       = "reqId"
 )
 
 // Static caps blobs copied verbatim from the web client (public values, not
 // secrets): the ICQ/BOS capability GUIDs and the event/presence field lists
 // the startSession form names.
 const (
-	assertCaps   = "094613584C7F11D18222444553540000,0946135C4C7F11D18222444553540000,0946135b4c7f11d18222444553540000,0946135E4C7F11D18222444553540000,AABC2A1AF270424598B36993C6231952,1f99494e76cbc880215d6aeab8e42268,A20C362CD4944B6EA3D1E77642201FD8,B5ED3E51C7AC4137B5926BC686E7A60D,094613504c7f11d18222444553540000,094613514c7f11d18222444553540000,094613564c7f11d18222444553540000,094613503c7f11d18222444553540000"
-	interestCaps = "8eec67ce70d041009409a7c1602a5c84,094613504c7f11d18222444553540000,094613514c7f11d18222444553540000,094613564c7f11d18222444553540000"
-	events       = "myInfo,presence,buddylist,typing,hiddenChat,hist,mchat,sentIM,imState,dataIM,offlineIM,userAddedToBuddyList,service,lifestream,apps,permitDeny,diff,webrtcMsg"
-	presence     = "aimId,displayId,friendly,friendlyName,state,userType,statusMsg,statusTime,ssl,mute,counterEnabled,abContactName,abPhoneNumber,abPhones,official,quiet,autoAddition,largeIconId,nick,userState"
+	assertCaps   = "094613584C7F11D18222444553540000,0946135C4C7F11D18222444553540000," +
+		"0946135b4c7f11d18222444553540000,0946135E4C7F11D18222444553540000," +
+		"AABC2A1AF270424598B36993C6231952,1f99494e76cbc880215d6aeab8e42268," +
+		"A20C362CD4944B6EA3D1E77642201FD8,B5ED3E51C7AC4137B5926BC686E7A60D," +
+		"094613504c7f11d18222444553540000,094613514c7f11d18222444553540000," +
+		"094613564c7f11d18222444553540000,094613503c7f11d18222444553540000"
+	interestCaps = "8eec67ce70d041009409a7c1602a5c84,094613504c7f11d18222444553540000," +
+		"094613514c7f11d18222444553540000,094613564c7f11d18222444553540000"
+	events       = "myInfo,presence,buddylist,typing,hiddenChat,hist,mchat,sentIM,imState,dataIM,offlineIM," +
+		"userAddedToBuddyList,service,lifestream,apps,permitDeny,diff,webrtcMsg"
+	presence     = "aimId,displayId,friendly,friendlyName,state,userType,statusMsg,statusTime,ssl,mute," +
+		"counterEnabled,abContactName,abPhoneNumber,abPhones,official,quiet,autoAddition," +
+		"largeIconId,nick,userState"
 	// subscriptions is the one form value the browser percent-encodes
 	// beside a/userSn; the spike repro proved the server takes it both ways.
 	subscriptions = `[{"type":"status"}]`
@@ -213,7 +223,7 @@ type rapiEnvelope struct {
 func (p Provider) guestAuth(ctx context.Context, client *http.Client, name, hash string) (guestIdentity, error) {
 	var guest guestIdentity
 	body, err := json.Marshal(map[string]any{
-		"reqId": reqID(),
+		keyReqID: reqID(),
 		"params": map[string]any{
 			"name":   name,
 			"scopes": []string{"calls/" + hash},
@@ -285,7 +295,7 @@ func (p Provider) startSession(ctx context.Context, client *http.Client, guest g
 // callToken runs step 3: the okcalls token the fb.do calls spend as
 // anonymToken.
 func (p Provider) callToken(ctx context.Context, client *http.Client, aimsID string) (string, error) {
-	body, err := json.Marshal(map[string]any{"reqId": reqID(), "aimsid": aimsID})
+	body, err := json.Marshal(map[string]any{keyReqID: reqID(), "aimsid": aimsID})
 	if err != nil {
 		return "", fmt.Errorf("vkteams: %s: %w", stageCallToken, err)
 	}
@@ -310,7 +320,7 @@ func (p Provider) callToken(ctx context.Context, client *http.Client, aimsID str
 // works, and is reported as the non-fatal ErrLinkInfoForbidden.
 func (p Provider) linkInfo(ctx context.Context, client *http.Client, aimsID, hash string) (string, error) {
 	body, err := json.Marshal(map[string]any{
-		"reqId":  reqID(),
+		keyReqID: reqID(),
 		"aimsid": aimsID,
 		"params": map[string]any{"joinLink": hash},
 	})
@@ -403,7 +413,9 @@ func (p Provider) joinByLink(
 
 // rapiPost sends one rapi request with its JSON body and returns the
 // envelope; the caller judges the status code at its own stage.
-func (p Provider) rapiPost(ctx context.Context, client *http.Client, path string, payload []byte) (rapiEnvelope, error) {
+func (p Provider) rapiPost(
+	ctx context.Context, client *http.Client, path string, payload []byte,
+) (rapiEnvelope, error) {
 	var env rapiEnvelope
 	req, reqErr := http.NewRequestWithContext(
 		ctx, http.MethodPost, p.apiBase()+"/api/"+rapiVer+"/"+path, bytes.NewReader(payload))
@@ -457,7 +469,7 @@ func (p Provider) fbPost(ctx context.Context, client *http.Client, method string
 // readBody sends the request and bounds the answer. An unexpected status
 // names the call and the number only: what the service answers is never in
 // an error, a body can carry a token.
-func readBody(ctx context.Context, client *http.Client, req *http.Request, stage string) ([]byte, error) {
+func readBody(_ context.Context, client *http.Client, req *http.Request, stage string) ([]byte, error) {
 	resp, doErr := client.Do(req)
 	if doErr != nil {
 		return nil, fmt.Errorf("vkteams: %s: %w", stage, doErr)

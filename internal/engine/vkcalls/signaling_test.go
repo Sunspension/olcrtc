@@ -283,7 +283,7 @@ func TestMediaSettingsFollowTheProfile(t *testing.T) {
 			var frame struct {
 				Command       string `json:"command"`
 				Sequence      int64  `json:"sequence"`
-				MediaSettings map[string]any
+				MediaSettings map[string]any `json:"mediaSettings"`
 			}
 			if err := json.Unmarshal([]byte(raw), &frame); err != nil {
 				t.Fatalf("frame %s: %v", raw, err)
