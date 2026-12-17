@@ -64,6 +64,8 @@ type Session struct {
 	endpoint string
 	peerID   string
 	iceJSON  string
+	// profile is the client this session speaks as (VK or VK_TEAMS).
+	profile clientProfile
 
 	video engine.VideoTrackState
 
@@ -107,14 +109,36 @@ type generation struct {
 // that says nothing about the session (see reconnectAttempt).
 
 // New builds a VK Calls session from provider credentials.
+//
+// ai-generated: split into newSession so NewTeams can share it (vkteams).
 func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
+	return newSession(vkProfile, cfg)
+}
+
+// NewTeams builds a VK Teams (vkteams) session: the same engine over the
+// VK_TEAMS client profile (clientType VK_TEAMS, protocolVersion 6,
+// capabilities 253F, the endpoint's peerId identity; vkteams spike, sections
+// 1 and 12.4). The topology rule is the VK one and stays: the engine waits
+// for SERVER and recruits signaling-only guests to flip a fresh room -
+// recruit always; a DIRECT join without the recruit is not offered, since a
+// two-endpoint vkteams room never switches on its own and the lane is
+// measured on SERVER. The profile's change-media-settings carries no animoji
+// flag: the VK_TEAMS backend answers chgMs.prohibited to one (live probe).
+//
+// ai-generated: the constructor vkteams carrier).
+func NewTeams(_ context.Context, cfg engine.Config) (engine.Session, error) {
+	return newSession(vkTeamsProfile, cfg)
+}
+
+// newSession wires the session of one client profile.
+func newSession(p clientProfile, cfg engine.Config) (engine.Session, error) {
 	if cfg.URL == "" {
 		return nil, ErrNoEndpoint
 	}
 	s := &Session{
 		cfg: cfg, endpoint: cfg.URL,
 		peerID: cfg.Extra["peer_id_hint"], iceJSON: cfg.Extra["ice_servers"],
-		closeCh: make(chan struct{}),
+		profile: p, closeCh: make(chan struct{}),
 	}
 	s.Configure(engine.ReconnectorConfig{
 		MaxAttempts: maxReconnects,
@@ -146,7 +170,7 @@ func (s *Session) Connect(ctx context.Context) error {
 
 	// A fresh join carries no peer id: the hint names this client only to a
 	// retry join (tgt=retry), which the reconnect path issues.
-	signal, err := dialSignaling(ctx, s.endpoint, s.cfg.Resolver)
+	signal, err := dialSignaling(ctx, s.endpoint, s.profile, s.cfg.Resolver)
 	if err != nil {
 		return err
 	}
@@ -180,11 +204,7 @@ func (s *Session) Connect(ctx context.Context) error {
 		return ErrOfferTimeout
 	}
 	gen.sessionID = offerNote.SessionID
-	if _, err := signal.command(ctx, "change-media-settings", map[string]any{
-		"mediaSettings": map[string]any{"isAudioEnabled": false, "isVideoEnabled": false,
-			"isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false,
-			"isAudioSharingEnabled": false, "isAnimojiEnabled": true},
-	}); err != nil {
+	if err := s.setMediaSettings(ctx, signal); err != nil {
 		signal.close()
 		return err
 	}
@@ -199,6 +219,20 @@ func (s *Session) Connect(ctx context.Context) error {
 	go gen.perfStatLoop()
 	go s.run(gen, connection) //nolint:contextcheck // the session owns its post-connect lifetime
 	return nil
+}
+
+// setMediaSettings sends the change-media-settings command from the
+// session's profile. The flags are the profile's frozen wire constants: the
+// VK_TEAMS backend answers chgMs.prohibited to an animoji-enabled blob
+// (spike 12.4, probed live 2026-12-13), the VK one took the animoji flag of
+// the original capture.
+//
+// ai-generated: the method vkteams carrier; the payload moved into the
+// profile).
+func (s *Session) setMediaSettings(ctx context.Context, signal *signalingClient) error {
+	_, err := signal.command(ctx, "change-media-settings",
+		map[string]any{"mediaSettings": s.profile.mediaSettings})
+	return err
 }
 
 // waitConnected waits for the connection notification and, when the room

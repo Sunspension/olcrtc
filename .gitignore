@@ -264,3 +264,5 @@ package-lock.json
 
 # golangci-lint cache (GOLANGCI_LINT_CACHE pointed into the tree)
 .golangci-cache/
+bin/
+docs/spikes/vkteams/repro/vkteamsrepro

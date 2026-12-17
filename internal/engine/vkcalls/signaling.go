@@ -54,12 +54,54 @@ const (
 	frameTypeError   = "error"
 	reasonHungup     = "HUNGUP"
 	topologyServer   = "SERVER"
+)
 
-	// capabilitiesBitmask is the feature set this engine actually implements:
-	// unified plan, single session and the producer-command data channel. The
-	// SDK reference mask is a diagnostic control in the spike, not a constant
-	// to copy (spec 7.4).
-	capabilitiesBitmask = "2F7F"
+// clientProfile is the wire constants that tell the okcalls signaling family
+// which client is speaking. VK Calls speaks as VK; VK Teams (vkteams) rides
+// the same SFU with its own client type, protocol version, capability mask
+// and identity query vkteams spike, sections 1 and 12.4).
+//
+// ai-generated: the type and the two profiles vkteams carrier).
+type clientProfile struct {
+	clientType   string // WS query clientType
+	appVersion   string // WS query appVersion
+	version      string // WS query version, the join's protocolVersion
+	capabilities string // WS query capabilities mask, hex upper
+	// origin is the Origin/Referer base the dial sends. The SFU checks
+	// neither; the values are the web clients' own.
+	origin string
+	// selfKey is the endpoint query key naming this participant. The
+	// VK_TEAMS endpoint names the connection's peerId; its externalUserId
+	// (<sn>@guest) is never a conversation participant id.
+	selfKey string
+	// mediaSettings is the change-media-settings payload: the flags each
+	// client may set. The VK_TEAMS backend answers chgMs.prohibited to a
+	// settings blob that enables animoji (probed live, 2026-12-13), so its
+	// profile carries no animoji flag at all.
+	// The maps are frozen wire constants; nothing mutates them.
+	mediaSettings map[string]any
+}
+
+//nolint:gochecknoglobals // the fixed wire profiles of the two clients
+var (
+	vkProfile = clientProfile{
+		clientType: "VK", appVersion: "1.1", version: "5",
+		capabilities: "2F7F", origin: "https://vk.com", selfKey: "userId",
+		mediaSettings: map[string]any{
+			"isAudioEnabled": false, "isVideoEnabled": false,
+			"isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false,
+			"isAudioSharingEnabled": false, "isAnimojiEnabled": true,
+		},
+	}
+	vkTeamsProfile = clientProfile{
+		clientType: "VK_TEAMS", appVersion: "0.0.0", version: "6",
+		capabilities: "253F", origin: "https://myteam.mail.ru", selfKey: "peerId",
+		mediaSettings: map[string]any{
+			"isAudioEnabled": false, "isVideoEnabled": false,
+			"isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false,
+			"isAudioSharingEnabled": false,
+		},
+	}
 )
 
 // notification is one server frame. Only the fields the engine acts on are
@@ -107,17 +149,20 @@ type signalingClient struct {
 }
 
 // dialSignaling opens the signaling socket. The endpoint comes from the auth
-// provider's join response and already carries the token and userId query.
-func dialSignaling(ctx context.Context, endpoint string, resolver protect.Lookup) (*signalingClient, error) {
-	return dialSignalingWithin(ctx, endpoint, resolver, signalingSilence)
+// provider's join response and already carries the token and the identity
+// query; the profile names the client the query speaks for.
+func dialSignaling(
+	ctx context.Context, endpoint string, p clientProfile, resolver protect.Lookup,
+) (*signalingClient, error) {
+	return dialSignalingWithin(ctx, endpoint, p, resolver, signalingSilence)
 }
 
 // dialSignalingWithin is dialSignaling with the read silence given (tests
 // shorten it).
 func dialSignalingWithin(
-	ctx context.Context, endpoint string, resolver protect.Lookup, silence time.Duration,
+	ctx context.Context, endpoint string, p clientProfile, resolver protect.Lookup, silence time.Duration,
 ) (*signalingClient, error) {
-	target, err := signalingURL(endpoint)
+	target, err := signalingURL(endpoint, p)
 	if err != nil {
 		return nil, err
 	}
@@ -125,16 +170,16 @@ func dialSignalingWithin(
 	dialer.WriteBufferSize = signalingWriteBuffer
 	if parsed, parseErr := url.Parse(target); parseErr == nil {
 		q := parsed.Query()
-		for _, k := range []string{"token", "userId", "conversationId", fieldPeerID} {
+		for _, k := range []string{"token", "userId", "externalUserId", "conversationId", fieldPeerID} {
 			if q.Has(k) {
-				q.Set(k, "<r>")
+				q.Set(k, "redacted")
 			}
 		}
 		logger.Debugf("vkcalls: signaling url %s?%s", parsed.Path, q.Encode())
 	}
 	conn, response, err := dialer.DialContext(ctx, target, http.Header{
-		"Origin":  {"https://vk.com"},
-		"Referer": {"https://vk.com/"},
+		"Origin":  {p.origin},
+		"Referer": {p.origin + "/"},
 	})
 	if response != nil && response.Body != nil {
 		_ = response.Body.Close()
@@ -144,7 +189,7 @@ func dialSignalingWithin(
 	}
 	client := &signalingClient{
 		conn:          conn,
-		self:          selfParticipant(endpoint),
+		self:          selfParticipant(endpoint, p),
 		silence:       silence,
 		notifications: make(chan notification, 16),
 		closed:        make(chan struct{}),
@@ -154,9 +199,11 @@ func dialSignalingWithin(
 }
 
 // signalingURL extends the join endpoint with the client parameters the SDK
-// sends on a fresh join. A peer id belongs to a retry join only; carrying it
-// on a fresh join makes the SFU answer the session differently.
-func signalingURL(endpoint string) (string, error) {
+// sends on a fresh join; the profile carries the constants that differ
+// between the VK and VK_TEAMS clients. A peer id belongs to a retry join
+// only; carrying it on a fresh join makes the SFU answer the session
+// differently.
+func signalingURL(endpoint string, p clientProfile) (string, error) {
 	u, err := url.Parse(endpoint)
 	// ws:// is the local-test transport; production endpoints arrive from the
 	// auth provider, which accepts only wss.
@@ -165,22 +212,22 @@ func signalingURL(endpoint string) (string, error) {
 	}
 	q := u.Query()
 	q.Set("platform", "WEB")
-	q.Set("appVersion", "1.1")
-	q.Set("version", "5")
+	q.Set("appVersion", p.appVersion)
+	q.Set("version", p.version)
 	q.Set("device", "browser")
-	q.Set("capabilities", capabilitiesBitmask)
-	q.Set("clientType", "VK")
+	q.Set("capabilities", p.capabilities)
+	q.Set("clientType", p.clientType)
 	q.Set("tgt", "join")
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
 
-func selfParticipant(endpoint string) string {
+func selfParticipant(endpoint string, p clientProfile) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return ""
 	}
-	return u.Query().Get("userId")
+	return u.Query().Get(p.selfKey)
 }
 
 // Self returns this session's participant id.

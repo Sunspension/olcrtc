@@ -22,6 +22,7 @@ import (
 	authSaluteJazz "github.com/openlibrecommunity/olcrtc/internal/auth/salutejazz"
 	authTelemost "github.com/openlibrecommunity/olcrtc/internal/auth/telemost"
 	authVKCalls "github.com/openlibrecommunity/olcrtc/internal/auth/vkcalls"
+	authVkTeams "github.com/openlibrecommunity/olcrtc/internal/auth/vkteams"
 	authWBStream "github.com/openlibrecommunity/olcrtc/internal/auth/wbstream"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	engineDion "github.com/openlibrecommunity/olcrtc/internal/engine/dion"
@@ -123,13 +124,15 @@ func Available() []string {
 }
 
 // RegisterDefaults wires the built-in providers: jitsi, telemost, wbstream,
-// salutejazz, vkcalls, mtslink, dion, ktalk, max and "none" (direct engine access).
+// salutejazz, vkcalls, mtslink, dion, ktalk, max, vkteams and "none" (direct
+// engine access).
 func RegisterDefaults() {
 	registerLivekitEngine()
 	engine.Register("goolom", goolom.New)
 	engine.Register("jitsi", engineJitsi.New)
 	engine.Register("salutejazz", engineSaluteJazz.New)
 	engine.Register("vkcalls", engineVKCalls.New)
+	engine.Register("vkteams", engineVKCalls.NewTeams) // ai-generated: the vkcalls engine on the VK_TEAMS profile
 	engine.Register("mtslink", engineMtsLink.New)
 	engine.Register("dion", engineDion.New)
 	engine.Register("max", engineMaxCalls.New)
@@ -138,6 +141,8 @@ func RegisterDefaults() {
 	register("jitsi", authJitsi.Provider{})
 	register("salutejazz", authSaluteJazz.New())
 	register("vkcalls", authVKCalls.New())
+	register("vkteams", authVkTeams.New()) // ai-generated: the VK Teams guest chain
+	register("myteam", authVkTeams.New())  // ai-generated: alias of vkteams; the app and the Rust core carry the carrier as myteam
 	register("mtslink", authMtsLink.New())
 	register("dion", authDion.New())
 	register("ktalk", authKtalk.New())

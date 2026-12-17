@@ -39,6 +39,7 @@ const (
 	envDionRooms     = "OLCRTC_GATE_DION_ROOMS"
 	envKTalkRooms    = "OLCRTC_GATE_KTALK_ROOMS"
 	envMaxRooms      = "OLCRTC_GATE_MAX_ROOMS"
+	envVkTeamsRooms  = "OLCRTC_GATE_VKTEAMS_ROOMS" // ai-generated: the variable (vkteams carrier)
 	envJitsiHosts    = "OLCRTC_GATE_JITSI_HOSTS"
 	envEngineCommit  = "OLCRTC_GATE_ENGINE_COMMIT"
 	envEngineRef     = "OLCRTC_GATE_ENGINE_REF"
@@ -103,6 +104,9 @@ var (
 		"Kontur Talk room pool, comma-separated room links (https://<space>.ktalk.ru/<room>); else "+envKTalkRooms)
 	gateMaxRooms = flag.String("olcrtc.gate-max-rooms", "",
 		"max room pool, comma-separated join links (max.ru/joincall/<hash>); else "+envMaxRooms)
+	// ai-generated: the flag (vkteams carrier).
+	gateVkTeams = flag.String("olcrtc.gate-vkteams-rooms", "",
+		"VK Teams room pool, comma-separated join links (calls.myteam.mail.ru/join/<hash>); else "+envVkTeamsRooms)
 	gateJitsiHosts = flag.String("olcrtc.gate-jitsi-hosts", "",
 		"comma-separated Jitsi hosts to use instead of the instance list; else "+envJitsiHosts)
 	gateInstances = flag.String("olcrtc.gate-jitsi-instances", instancesFile,
@@ -372,6 +376,7 @@ func localTarget(t *testing.T, root, dtlsProfile string, dry bool) (*LocalTarget
 		DionRooms:     listOf(*gateDion, os.Getenv(envDionRooms)),
 		KTalkRooms:    listOf(*gateKTalk, os.Getenv(envKTalkRooms)),
 		MaxRooms:      listOf(*gateMaxRooms, os.Getenv(envMaxRooms)),
+		VkTeamsRooms:  listOf(*gateVkTeams, os.Getenv(envVkTeamsRooms)), // ai-generated: the wiring (vkteams carrier)
 		// ai-generated: trimmed as the WB token is, one stray line break
 		// and the pair joins under half a key.
 		MaxKeys: maxKeys(os.Getenv(EnvMaxKeys)),

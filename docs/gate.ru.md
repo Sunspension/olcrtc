@@ -54,6 +54,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `-olcrtc.gate-dion-rooms` | пусто | пул DION, ссылки на вход (https://dion.vc/event/<slug>); иначе `OLCRTC_GATE_DION_ROOMS` |
 | `-olcrtc.gate-ktalk-rooms` | пусто | пул Kontur Talk, ссылки на комнаты (https://<space>.ktalk.ru/<room>); иначе `OLCRTC_GATE_KTALK_ROOMS` |
 | `-olcrtc.gate-max-rooms` | пусто | пул max, ссылки на вход (max.ru/joincall/&#x200b;*); иначе `OLCRTC_GATE_MAX_ROOMS` |
+| `-olcrtc.gate-vkteams-rooms` | пусто | пул VK Teams, ссылки на вход (calls.myteam.mail.ru/join/<hash>); иначе `OLCRTC_GATE_VKTEAMS_ROOMS`; поддерживается, но в умолчание не входит, пока нет пула |
 | `-olcrtc.gate-wbstream-rooms` | пусто | пул WB Stream; иначе `OLCRTC_GATE_WBSTREAM_ROOMS` |
 | `-olcrtc.gate-jitsi-hosts` | пусто | хосты Jitsi вместо списка инстансов; иначе `OLCRTC_GATE_JITSI_HOSTS` |
 | `-olcrtc.gate-jitsi-instances` | `docs/jitsi.instances.yaml` | список инстансов Jitsi; относительный путь считается от корня модуля |
@@ -76,6 +77,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `OLCRTC_GATE_DION_ROOMS` | пул DION, если его флаг пуст |
 | `OLCRTC_GATE_KTALK_ROOMS` | пул Kontur Talk, если его флаг пуст |
 | `OLCRTC_GATE_MAX_ROOMS` | пул max, если его флаг пуст |
+| `OLCRTC_GATE_VKTEAMS_ROOMS` | пул VK Teams, если его флаг пуст |
 | `OLCRTC_GATE_MAX_KEYS` | две calls-сессии пары max через запятую, первой - серверная; две стороны движка - две личности, иначе дедуп SFU по uid разрывает пару |
 | `OLCRTC_GATE_WBSTREAM_ROOMS` | пул WB Stream, если его флаг пуст |
 | `OLCRTC_GATE_WBSTREAM_TOKEN` | токен аккаунта WB Stream для локального сервера; флага у него нет |
