@@ -281,9 +281,9 @@ func TestMediaSettingsFollowTheProfile(t *testing.T) {
 				t.Fatal("no change-media-settings frame arrived")
 			}
 			var frame struct {
-				Command       string `json:"command"`
-				Sequence      int64  `json:"sequence"`
-				MediaSettings map[string]any `json:"mediaSettings"`
+				Command       string         `json:"command"`
+				Sequence      int64          `json:"sequence"`
+				MediaSettings map[string]any `json:"mediaSettings"` //nolint:tagliatelle // the wire's camelCase name
 			}
 			if err := json.Unmarshal([]byte(raw), &frame); err != nil {
 				t.Fatalf("frame %s: %v", raw, err)
