@@ -185,7 +185,7 @@ func dialSignalingWithin(
 		_ = response.Body.Close()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("vkcalls: signaling dial: %w", err)
+		return nil, fmt.Errorf("vkcalls: signaling dial: %w", withoutURL(err))
 	}
 	client := &signalingClient{
 		conn:          conn,
@@ -207,8 +207,10 @@ func signalingURL(endpoint string, p clientProfile) (string, error) {
 	u, err := url.Parse(endpoint)
 	// ws:// is the local-test transport; production endpoints arrive from the
 	// auth provider, which accepts only wss.
+	// The endpoint carries the join token: url.Parse's error quotes it, so
+	// it is never wrapped.
 	if err != nil || (u.Scheme != "wss" && u.Scheme != "ws") {
-		return "", fmt.Errorf("%w: %w", ErrSignalingEndpoint, err)
+		return "", ErrSignalingEndpoint
 	}
 	q := u.Query()
 	q.Set("platform", "WEB")
@@ -220,6 +222,18 @@ func signalingURL(endpoint string, p clientProfile) (string, error) {
 	q.Set("tgt", "join")
 	u.RawQuery = q.Encode()
 	return u.String(), nil
+}
+
+// withoutURL strips the URL a *url.Error quotes (the signalling endpoint
+// carries the join token) and keeps what failed and why.
+//
+// ai-generated: the function (vkteams v0.18.0, log hygiene).
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("%s: %w", ue.Op, ue.Err)
+	}
+	return err
 }
 
 func selfParticipant(endpoint string, p clientProfile) string {

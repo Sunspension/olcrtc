@@ -229,6 +229,9 @@ func resolveCredentials(
 
 	issue := func(ctx context.Context) (engine.Credentials, error) {
 		creds, err := provider.Issue(ctx, authCfg)
+		// ai-generated: every issue (the first, each re-chain, each recruit)
+		// leaves its refusal's reason, or none, for the server's /stats.
+		auth.NoteIssue(err)
 		if err != nil {
 			return engine.Credentials{}, fmt.Errorf("%w: %w", ErrAuthFailed, err)
 		}

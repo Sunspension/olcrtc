@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -46,15 +47,18 @@ const (
 	clientName     = "webVKTeams"
 	language       = "ru-RU"
 	sessionTimeout = "2592000" // 30 days, the IM session
-	defaultName    = "olcrtc"  // auth/guest refuses an empty name (40000)
 	protoVersion   = "6"       // the SDK's joinFromMultipleDevices
 	capabilities   = "253F"    // the VK_TEAMS feature mask, opaque to us (spike 12.4)
 	strFalse       = "false"
 	schemaVersion  = "1"
 	statusOK       = 20000
 	codeNameNeeded = 40000 // auth/guest: name or scopes field missing
-	codeLinkGone   = 40300 // callLinkInfo: unknown or forbidden link
-	codeInfoDenied = 40003 // callLinkInfo: no access; the join itself still works
+	// callLinkInfo answers by the asking guest's own scope, not by the link:
+	// 40003 for the hash its auth/guest scope names, live or not, and 40300
+	// for any other hash (measured 2026-12-18; the spike read 40300 as a
+	// dead link). Neither tells a live room from a gone one: the join does.
+	codeLinkGone   = 40300 // callLinkInfo: a link outside this guest's scope
+	codeInfoDenied = 40003 // callLinkInfo: this guest's scope, not its creator; the join still works
 	joinHost       = "calls.myteam.mail.ru"
 	webHost        = "myteam.mail.ru"
 	webPath        = "/webim/vkcalls.html"
@@ -63,7 +67,7 @@ const (
 	fieldURLs      = "urls"
 	requestLimit   = 8 << 20
 	requestWait    = 20 * time.Second
-	reasonLimit    = 200
+	reasonLimit    = 64
 	stageGuest     = "rapi/auth/guest"
 	stageStart     = "wim/aim/startSession"
 	stageCallToken = "rapi/okcalls/getAuthToken"
@@ -104,7 +108,7 @@ var (
 	ErrRoomRef           = errors.New("vkteams: room link is not a vkteams calls link")
 	ErrTokenUnsupported  = errors.New("vkteams: account token is not supported for guest issue")
 	ErrNameRequired      = errors.New("vkteams: guest name required")
-	ErrLinkForbidden     = errors.New("vkteams: call link forbidden or unknown")
+	ErrLinkForbidden     = errors.New("vkteams: call link outside the guest's scope")
 	ErrLinkInfoForbidden = errors.New("vkteams: call link info forbidden")
 	ErrAPIRejected       = errors.New("vkteams: api rejected the request")
 	ErrIncompleteReply   = errors.New("vkteams: incomplete reply")
@@ -115,7 +119,43 @@ var (
 	ErrMissingClientType = errors.New("vkteams: missing client_type")
 	ErrInvalidDeviceIdx  = errors.New("vkteams: invalid device_idx")
 	ErrICEServers        = errors.New("vkteams: ice servers")
+	// ErrLinkUnknown is fb.do error 1114: VK does not know the link. It is
+	// how a room that is gone answers a join.
+	ErrLinkUnknown = errors.New("vkteams: the link is unknown")
+	// ErrGuestsRefused is fb.do error 960: VK refuses guests.
+	ErrGuestsRefused = errors.New("vkteams: guests refused")
 )
+
+// fb.do error codes the join reads (2026-12-18 live): 1114 answers a link VK
+// does not know, 960 a guest VK refuses (VK Calls, 2026-12-02).
+const (
+	codeLinkUnknown   = 1114
+	codeGuestsRefused = 960
+)
+
+// Reason codes a refused join reports in the server's /stats (auth.Reasoned).
+// A network failure, a timeout or an unreadable reply names none.
+const (
+	ReasonLinkUnknown   = "link_unknown"   // fb.do 1114
+	ReasonGuestsRefused = "guests_refused" // fb.do 960
+	ReasonVKError       = "vk_error"       // any other fb.do error, or a rapi refusal
+)
+
+// guestNames are ordinary first names. Every guest identity draws its own
+// (guestName): a server, the guests it recruits and every re-chain each join
+// under a name of their own, never a fixed one, which looks like a bot
+// (spike 12.5 E15). The platform's provisioner keeps a copy of this list.
+//
+//nolint:gochecknoglobals // a fixed list, read only
+var guestNames = []string{
+	"Александр", "Алексей", "Андрей", "Антон", "Борис", "Вадим", "Василий", "Виктор",
+	"Владимир", "Глеб", "Григорий", "Даниил", "Денис", "Дмитрий", "Евгений", "Егор",
+	"Иван", "Игорь", "Илья", "Кирилл", "Константин", "Максим", "Михаил", "Никита",
+	"Николай", "Олег", "Павел", "Роман", "Сергей", "Степан", "Тимур", "Юрий",
+	"Алина", "Анастасия", "Анна", "Валерия", "Вера", "Виктория", "Дарья", "Екатерина",
+	"Елена", "Ирина", "Ксения", "Марина", "Мария", "Наталья", "Ольга", "Полина",
+	"Светлана", "Софья", "Татьяна", "Юлия",
+}
 
 // Credential keys of the v1 Extra contract the vkcalls provider defines;
 // the engine reads peer_id_hint and ice_servers, the rest document the join.
@@ -159,7 +199,9 @@ type guestIdentity struct {
 	Token string
 }
 
-// Issue runs the guest chain for cfg.RoomURL.
+// Issue runs the guest chain for cfg.RoomURL. Each call is a new guest
+// identity with a first name of its own (guestName); cfg.Name is not used,
+// since a process passes one name for every identity it makes.
 func (p Provider) Issue(ctx context.Context, cfg auth.Config) (auth.Credentials, error) {
 	if cfg.RoomURL == "" {
 		return auth.Credentials{}, ErrRoomURLRequired
@@ -176,7 +218,7 @@ func (p Provider) Issue(ctx context.Context, cfg auth.Config) (auth.Credentials,
 	ctx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
 
-	guest, err := p.guestAuth(ctx, client, cmp.Or(cfg.Name, defaultName), hash)
+	guest, err := p.guestAuth(ctx, client, guestName(), hash)
 	if err != nil {
 		return auth.Credentials{}, err
 	}
@@ -188,8 +230,9 @@ func (p Provider) Issue(ctx context.Context, cfg auth.Config) (auth.Credentials,
 	if err != nil {
 		return auth.Credentials{}, err
 	}
-	// 40003 is expected for a self-created link probed by a non-creator:
-	// the join itself still works, so it logs and walks on (spike 12.1 A2).
+	// 40003 is what a guest scoped to this link always reads unless it made
+	// the room: it says nothing about the room, so it logs and walks on; the
+	// join below is what tells.
 	convID, linkErr := p.linkInfo(ctx, client, aimsID, hash)
 	if linkErr != nil {
 		if !errors.Is(linkErr, ErrLinkInfoForbidden) {
@@ -315,9 +358,11 @@ func (p Provider) callToken(ctx context.Context, client *http.Client, aimsID str
 	return results.Token, nil
 }
 
-// linkInfo runs step 4: the link check. 40300 means the link is gone or
-// forbidden; 40003 means this guest may not see the info but the join still
-// works, and is reported as the non-fatal ErrLinkInfoForbidden.
+// linkInfo runs step 4, the web client's link check. It answers by this
+// guest's scope (see codeLinkGone): 40003, the non-fatal
+// ErrLinkInfoForbidden, for the link the guest was scoped to; 40300,
+// ErrLinkForbidden, for any other. Whether the room is still there is told
+// by the join (ErrLinkUnknown).
 func (p Provider) linkInfo(ctx context.Context, client *http.Client, aimsID, hash string) (string, error) {
 	body, err := json.Marshal(map[string]any{
 		keyReqID: reqID(),
@@ -354,7 +399,7 @@ func (p Provider) anonymLogin(
 	ctx context.Context, client *http.Client, okToken, sn string,
 ) (string, string, error) {
 	sessionData, marshalErr := json.Marshal(map[string]any{
-		"version": 3, fieldDeviceID: "olcrtc-" + randomToken(8),
+		"version": 3, fieldDeviceID: uuidV4(),
 		"client_version": 1.1, "client_type": "SDK_JS", "auth_token": okToken,
 	})
 	if marshalErr != nil {
@@ -434,15 +479,62 @@ func (p Provider) rapiPost(
 }
 
 // rapiStatus judges a rapi envelope's status code: 20000 passes, a mapped
-// code returns its sentinel, anything else is a generic rejection.
+// code returns its sentinel, anything else is a generic rejection. Either is
+// a refusal with the reason code vk_error.
 func rapiStatus(env rapiEnvelope, stage string, mapped map[int]error) error {
 	if env.Status.Code == statusOK {
 		return nil
 	}
-	if sentinel, ok := mapped[env.Status.Code]; ok {
-		return fmt.Errorf("%w: %s answered %d %s", sentinel, stage, env.Status.Code, boundReason(env.Status.Reason))
+	sentinel, ok := mapped[env.Status.Code]
+	if !ok {
+		sentinel = ErrAPIRejected
 	}
-	return fmt.Errorf("%w: %s answered %d %s", ErrAPIRejected, stage, env.Status.Code, boundReason(env.Status.Reason))
+	return &refusalError{sentinel: sentinel, stage: stage, code: env.Status.Code, note: plainReason(env.Status.Reason)}
+}
+
+// refusalError is a join VK refused: at a rapi step (its status code) or at fb.do
+// (its error_code). It names the step, the code and, from a rapi status, the
+// service's reason phrase when that is plain words; never a body, a link or
+// a token.
+type refusalError struct {
+	sentinel error
+	stage    string
+	code     int
+	note     string
+	fb       bool
+}
+
+func (e *refusalError) Error() string {
+	if e.fb {
+		return fmt.Sprintf("%v: %s answered fb.do error %d", e.sentinel, e.stage, e.code)
+	}
+	return strings.TrimSpace(fmt.Sprintf("%v: %s answered %d %s", e.sentinel, e.stage, e.code, e.note))
+}
+
+func (e *refusalError) Unwrap() error { return e.sentinel }
+
+// Reason is the bounded code /stats reports (auth.Reasoned).
+func (e *refusalError) Reason() string {
+	switch {
+	case e.fb && e.code == codeLinkUnknown:
+		return ReasonLinkUnknown
+	case e.fb && e.code == codeGuestsRefused:
+		return ReasonGuestsRefused
+	default:
+		return ReasonVKError
+	}
+}
+
+// fbRefusal is the refusal an fb.do error_code makes.
+func fbRefusal(method string, code int) *refusalError {
+	sentinel := ErrAPIRejected
+	switch code {
+	case codeLinkUnknown:
+		sentinel = ErrLinkUnknown
+	case codeGuestsRefused:
+		sentinel = ErrGuestsRefused
+	}
+	return &refusalError{sentinel: sentinel, stage: method, code: code, fb: true}
 }
 
 // fbPost posts one form-encoded fb.do method and decodes the JSON answer.
@@ -459,6 +551,14 @@ func (p Provider) fbPost(ctx context.Context, client *http.Client, method string
 	body, err := readBody(ctx, client, req, method)
 	if err != nil {
 		return err
+	}
+	// An fb.do error answers 200 with error_code (and error_msg, which is
+	// never read: the service writes it).
+	var fbErr struct {
+		Code int `json:"error_code"`
+	}
+	if json.Unmarshal(body, &fbErr) == nil && fbErr.Code != 0 {
+		return fbRefusal(method, fbErr.Code)
 	}
 	if unmarshalErr := json.Unmarshal(body, out); unmarshalErr != nil {
 		return fmt.Errorf("%w: %s: invalid json", ErrIncompleteReply, method)
@@ -638,15 +738,17 @@ func parseRoom(raw string) (string, string, error) {
 	if raw == "" {
 		return "", "", ErrRoomURLRequired
 	}
+	// No error here quotes the input or wraps url.Parse's (which quotes it):
+	// a malformed room is still a room credential.
 	if !strings.ContainsAny(raw, "/:.") {
 		if !validHash(raw) {
-			return "", "", fmt.Errorf("%w: %q is not a room hash", ErrRoomRef, raw)
+			return "", "", ErrRoomRef
 		}
 		return raw, joinPrefix + raw, nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %w", ErrRoomRef, err)
+		return "", "", ErrRoomRef
 	}
 	if u.Scheme != "https" || u.User != nil || u.Port() != "" {
 		return "", "", ErrRoomRef
@@ -716,10 +818,37 @@ func randomToken(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// boundReason bounds a server reason string an error quotes.
-func boundReason(s string) string {
+// plainReason is the service's reason phrase when it is plain words ("Method
+// forbidden"), bounded; anything else (digits, punctuation, a quoted field)
+// is dropped, since a phrase that echoes a request field could carry a link.
+func plainReason(s string) string {
 	if len(s) > reasonLimit {
-		return s[:reasonLimit]
+		return ""
+	}
+	for _, r := range s {
+		if r != ' ' && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
+			return ""
+		}
 	}
 	return s
+}
+
+// guestName draws an ordinary first name for one guest identity.
+func guestName() string {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(len(guestNames))))
+	if err != nil {
+		return guestNames[0]
+	}
+	return guestNames[n.Int64()]
+}
+
+// uuidV4 is a lowercase random UUID, the shape of the SDK's device_id
+// (crypto.randomUUID() in the web client's bundle, read 2026-12-18).
+func uuidV4() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // never fails: crypto/rand.Read crashes the process instead
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b)
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }

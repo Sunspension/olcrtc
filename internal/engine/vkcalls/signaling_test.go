@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -630,5 +632,52 @@ func TestSignalingPingsKeepTheSocket(t *testing.T) {
 	case <-client.Closed():
 		t.Fatal("a pinged signaling socket was closed")
 	case <-time.After(1500 * time.Millisecond):
+	}
+}
+
+// No signalling error names the endpoint: it carries the join token. A
+// malformed endpoint, a refused connection, a refused handshake and a
+// url.Error from the dialer all say what failed without it.
+//
+// ai-generated: the test (vkteams v0.18.0, log hygiene).
+func TestSignalingErrorsNameNoEndpoint(t *testing.T) {
+	const secret = "SECRET-TOKEN"
+	for _, endpoint := range []string{
+		"wss://videowebrtc.example.okcdn.ru/ws2%zz?token=" + secret,
+		"https://videowebrtc.example.okcdn.ru/ws2?token=" + secret,
+	} {
+		_, err := signalingURL(endpoint, vkTeamsProfile)
+		if !errors.Is(err, ErrSignalingEndpoint) || strings.Contains(err.Error(), secret) {
+			t.Fatalf("signalingURL error = %v", err)
+		}
+	}
+
+	// A port nothing listens on.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := ln.Addr().String()
+	_ = ln.Close()
+	_, err = dialSignaling(context.Background(), "ws://"+closed+"/ws2?token="+secret+"&peerId=1", vkTeamsProfile, nil)
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("refused connection: %v", err)
+	}
+
+	// A server that refuses the upgrade.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}))
+	defer server.Close()
+	_, err = dialSignaling(context.Background(), "ws"+server.URL[4:]+"/ws2?token="+secret+"&peerId=1", vkTeamsProfile, nil)
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("refused handshake: %v", err)
+	}
+
+	// A url.Error, as a dialer's proxy or parse step returns one.
+	inner := errors.New("proxyconnect tcp: connection refused")
+	wrapped := withoutURL(&url.Error{Op: "Get", URL: "wss://videowebrtc.example.okcdn.ru/ws2?token=" + secret, Err: inner})
+	if strings.Contains(wrapped.Error(), secret) || !errors.Is(wrapped, inner) {
+		t.Fatalf("withoutURL = %v", wrapped)
 	}
 }

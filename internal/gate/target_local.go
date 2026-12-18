@@ -156,9 +156,10 @@ func transportsOf(provider string) []string {
 		return []string{transportVP8, transportVideo}
 	case providerVkTeams:
 		// ai-generated: the cell (vkteams carrier). The same SFU family as
-		// VK Calls: videochannel is the lane the spike measured; vp8channel
-		// waits for its own live validation.
-		return []string{transportVideo}
+		// VK Calls: vp8channel is the lane the platform serves (proved live
+		// on 2026-12-18, v0.18.0); videochannel, the lane the spike
+		// measured, runs too.
+		return []string{transportVP8, transportVideo}
 	case providerMTSLink:
 		// The SFU relays no data between guests and forwards VP9 and H264,
 		// never VP8: vp8channel dresses its frames for it, the other video

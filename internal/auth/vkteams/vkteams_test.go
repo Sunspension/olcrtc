@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -304,16 +308,16 @@ func TestStartSessionBodyIsBrowserExact(t *testing.T) {
 	}
 }
 
-// The guest body carries the name and the link's scope; an empty config
-// name takes the default.
+// The guest body carries a first name of the guest's own and the link's
+// scope. The config's name is not used: a process passes one name for every
+// identity it makes, and a fixed name looks like a bot.
+//
+// ai-generated: reworked for the per-identity name (vkteams v0.18.0).
 func TestIssueSendsNameAndScope(t *testing.T) {
-	for _, tc := range []struct{ name, want string }{
-		{"Мария Ковалёва", "Мария Ковалёва"},
-		{"", defaultName},
-	} {
+	for _, cfgName := range []string{"Мария Ковалёва", "", "olcrtc"} {
 		g, srv := newGateway(t)
-		if _, err := issue(t, srv, testLink, tc.name); err != nil {
-			t.Fatalf("Issue(%q): %v", tc.name, err)
+		if _, err := issue(t, srv, testLink, cfgName); err != nil {
+			t.Fatalf("Issue(%q): %v", cfgName, err)
 		}
 		var req struct {
 			Params struct {
@@ -324,8 +328,8 @@ func TestIssueSendsNameAndScope(t *testing.T) {
 		if err := json.Unmarshal([]byte(g.raw("/api/v150/"+stageGuest)), &req); err != nil {
 			t.Fatalf("auth body: %v", err)
 		}
-		if req.Params.Name != tc.want {
-			t.Errorf("auth name = %q, want %q", req.Params.Name, tc.want)
+		if !slices.Contains(guestNames, req.Params.Name) {
+			t.Errorf("auth name = %q, want one of the guest names", req.Params.Name)
 		}
 		if len(req.Params.Scopes) != 1 || req.Params.Scopes[0] != "calls/"+testHash {
 			t.Errorf("auth scopes = %v, want [calls/%s]", req.Params.Scopes, testHash)
@@ -365,9 +369,10 @@ func TestIssueMapsAuthStatuses(t *testing.T) {
 	}
 }
 
-// An unknown or dead link answers 40300 at the link check; that is the
-// dead-link sentinel and the chain stops there.
-func TestIssueMaps40300ToDeadLink(t *testing.T) {
+// 40300 at the link check answers a link outside the guest's scope (not a
+// dead room: measured 2026-12-18); the chain stops there, as the web client
+// does.
+func TestIssueStopsAt40300(t *testing.T) {
 	g, srv := newGateway(t)
 	g.apiFn = func(path string, body []byte) (int, string) {
 		if path == stageLinkInfo {
@@ -380,7 +385,7 @@ func TestIssueMaps40300ToDeadLink(t *testing.T) {
 	}
 	for _, call := range g.log() {
 		if strings.Contains(call, "fb.do") {
-			t.Fatal("the chain walked on to fb.do past a dead link")
+			t.Fatal("the chain walked on to fb.do past a link outside the guest's scope")
 		}
 	}
 }
@@ -507,5 +512,186 @@ func TestJoinValidations(t *testing.T) {
 	}
 	if creds.Extra[KeyP2PForbidden] != "true" {
 		t.Errorf("absent p2p_forbidden = %q, want true", creds.Extra[KeyP2PForbidden])
+	}
+}
+
+// Every guest identity draws an ordinary first name: never empty, never the
+// engine's name, and not one name for all.
+//
+// ai-generated: the test (vkteams v0.18.0, guest names).
+func TestGuestNamesAreOrdinaryAndDrawnPerIdentity(t *testing.T) {
+	seen := map[string]bool{}
+	for _, name := range guestNames {
+		if strings.TrimSpace(name) == "" || strings.Contains(strings.ToLower(name), "olcrtc") || seen[name] {
+			t.Fatalf("guest name %q is empty, the engine's own or repeated", name)
+		}
+		seen[name] = true
+	}
+	drawn := map[string]bool{}
+	for range 200 {
+		name := guestName()
+		if name == "" || name == "olcrtc" || !seen[name] {
+			t.Fatalf("guestName() = %q", name)
+		}
+		drawn[name] = true
+	}
+	if len(drawn) < 2 {
+		t.Fatalf("200 draws gave %d name(s)", len(drawn))
+	}
+
+	// Through Issue: each call is an identity with its own draw.
+	g, srv := newGateway(t)
+	var mu sync.Mutex
+	names := map[string]bool{}
+	g.apiFn = func(path string, body []byte) (int, string) {
+		if path == stageGuest {
+			var req struct {
+				Params struct {
+					Name string `json:"name"`
+				} `json:"params"`
+			}
+			_ = json.Unmarshal(body, &req)
+			mu.Lock()
+			names[req.Params.Name] = true
+			mu.Unlock()
+		}
+		return g.apiAnswer(path, body)
+	}
+	for range 20 {
+		if _, err := issue(t, srv, testLink, "olcrtc"); err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+	}
+	if len(names) < 2 || names["olcrtc"] || names[""] {
+		t.Fatalf("20 identities joined under %v", names)
+	}
+}
+
+// The SDK login's device_id has the web client's shape, a lowercase UUID v4
+// (crypto.randomUUID()), and no request carries the engine's name.
+//
+// ai-generated: the test (vkteams v0.18.0, device id).
+func TestTheLoginDeviceIDIsTheWebClientsShape(t *testing.T) {
+	g, srv := newGateway(t)
+	var mu sync.Mutex
+	var sessionData string
+	g.fbFn = func(method string, form url.Values) (int, string) {
+		if method == stageLogin {
+			mu.Lock()
+			sessionData = form.Get("session_data")
+			mu.Unlock()
+		}
+		return http.StatusOK, g.fbAnswer(method, form)
+	}
+	if _, err := issue(t, srv, testLink, ""); err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	var sd map[string]any
+	if err := json.Unmarshal([]byte(sessionData), &sd); err != nil {
+		t.Fatalf("session_data: %v", err)
+	}
+	id, _ := sd[fieldDeviceID].(string)
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(id) {
+		t.Fatalf("device_id = %q, want a lowercase UUID v4", id)
+	}
+	for _, path := range []string{"/api/v150/" + stageGuest, "/api/v150/" + stageStart, "/fb.do"} {
+		if strings.Contains(strings.ToLower(g.raw(path)), "olcrtc") {
+			t.Fatalf("%s names the engine: %s", path, g.raw(path))
+		}
+	}
+}
+
+// An fb.do error is a refusal with a reason code the server reports: 1114
+// (VK does not know the link) is link_unknown, 960 guests_refused, any other
+// vk_error. The error names the method and the code, never what the service
+// wrote. A rapi refusal is vk_error; an HTTP failure or a network failure
+// names no reason.
+//
+// ai-generated: the test (vkteams v0.18.0, reason codes).
+func TestRefusalsCarryTheirReasonCode(t *testing.T) {
+	fbErr := func(code int) string {
+		return `{"error_code":` + strconv.Itoa(code) + `,"error_msg":"SECRET-BODY ` + testLink + `","error_data":null}`
+	}
+	for _, tc := range []struct {
+		name     string
+		at       string
+		code     int
+		sentinel error
+		reason   string
+	}{
+		{"unknown link at the join", stageJoin, codeLinkUnknown, ErrLinkUnknown, ReasonLinkUnknown},
+		{"guests refused at the join", stageJoin, codeGuestsRefused, ErrGuestsRefused, ReasonGuestsRefused},
+		{"guests refused at the login", stageLogin, codeGuestsRefused, ErrGuestsRefused, ReasonGuestsRefused},
+		{"another code", stageJoin, 100, ErrAPIRejected, ReasonVKError},
+	} {
+		g, srv := newGateway(t)
+		g.fbFn = func(method string, form url.Values) (int, string) {
+			if method == tc.at {
+				return http.StatusOK, fbErr(tc.code)
+			}
+			return http.StatusOK, g.fbAnswer(method, form)
+		}
+		_, err := issue(t, srv, testLink, "")
+		if !errors.Is(err, tc.sentinel) {
+			t.Errorf("%s: error = %v, want %v", tc.name, err, tc.sentinel)
+			continue
+		}
+		if got := auth.ReasonOf(fmt.Errorf("issue: %w", err)); got != tc.reason {
+			t.Errorf("%s: reason = %q, want %q", tc.name, got, tc.reason)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, tc.at) || !strings.Contains(msg, strconv.Itoa(tc.code)) ||
+			strings.Contains(msg, "SECRET-BODY") || strings.Contains(msg, testHash) {
+			t.Errorf("%s: error text = %q", tc.name, msg)
+		}
+	}
+
+	// A rapi refusal: vk_error, and a reason phrase that is not plain words
+	// is dropped.
+	g, srv := newGateway(t)
+	g.apiFn = func(path string, body []byte) (int, string) {
+		if path == stageGuest {
+			return http.StatusOK, `{"status":{"code":50021,"reason":"bad scope calls/` + testHash + `"}}`
+		}
+		return g.apiAnswer(path, body)
+	}
+	_, err := issue(t, srv, testLink, "")
+	if auth.ReasonOf(err) != ReasonVKError || strings.Contains(err.Error(), testHash) {
+		t.Errorf("rapi refusal: %v (reason %q)", err, auth.ReasonOf(err))
+	}
+
+	// An HTTP failure and a network failure name no reason.
+	g, srv = newGateway(t)
+	g.fbFn = func(string, url.Values) (int, string) { return http.StatusBadGateway, "" }
+	if _, err := issue(t, srv, testLink, ""); err == nil || auth.ReasonOf(err) != "" {
+		t.Errorf("502: %v (reason %q)", err, auth.ReasonOf(err))
+	}
+	_, srv = newGateway(t)
+	srv.Close()
+	if _, err := issue(t, srv, testLink, ""); err == nil || auth.ReasonOf(err) != "" {
+		t.Errorf("network failure: %v (reason %q)", err, auth.ReasonOf(err))
+	}
+}
+
+// A malformed room never comes back in an error: it is still a room
+// credential.
+//
+// ai-generated: the test (vkteams v0.18.0, log hygiene).
+func TestAMalformedRoomIsNotEchoed(t *testing.T) {
+	const secret = "SECRETROOMxyz"
+	for _, raw := range []string{
+		secret + "$", // a bare hash with a bad character
+		"S3cr",       // a bare hash too short
+		"https://calls.myteam.mail.ru/join/%zz" + secret, // a bad escape: url.Parse fails
+		"https://calls.myteam.mail.ru/join/" + secret + "/x",
+		"https://evil.example/join/" + secret,
+	} {
+		_, _, err := parseRoom(raw)
+		if err == nil {
+			t.Fatalf("parseRoom(%q) accepted it", raw)
+		}
+		if strings.Contains(err.Error(), "SECRETROOM") || strings.Contains(err.Error(), "S3cr") {
+			t.Fatalf("parseRoom error echoes the room: %q", err.Error())
+		}
 	}
 }

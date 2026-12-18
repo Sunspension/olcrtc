@@ -14,6 +14,7 @@ import (
 
 	"github.com/xtaci/smux"
 
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
 	"github.com/openlibrecommunity/olcrtc/internal/control"
 	"github.com/openlibrecommunity/olcrtc/internal/crypto"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
@@ -255,7 +256,7 @@ func Run(ctx context.Context, cfg Config) error {
 func (s *Server) serveStats(ctx context.Context, addr string) {
 	statsSrv := &http.Server{
 		Addr:              addr,
-		Handler:           s.meter.statsHandler(s.LinkState),
+		Handler:           s.meter.statsHandler(s.LinkState, auth.LastReason),
 		ReadHeaderTimeout: statsReadHeaderTimeout,
 	}
 	go func() {
