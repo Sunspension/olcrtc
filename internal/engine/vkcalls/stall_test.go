@@ -190,7 +190,7 @@ func (p *restartingSFU) accepted() int {
 // reoffer sends ICE restart offer n as a producer-updated notification.
 func (p *restartingSFU) reoffer(n int) {
 	p.fsfu.write(map[string]any{
-		"type": "notification", "notification": "producer-updated",
+		"type": "notification", "notification": noteProducer,
 		"sessionId": fmt.Sprintf("restart-%d", n), "description": restartOffer(n),
 	})
 }
@@ -226,8 +226,8 @@ func joinedSession(t *testing.T, p clientProfile, peer *restartingSFU) (*Session
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AddVideoTrack(track); err != nil {
-		t.Fatal(err)
+	if addErr := s.AddVideoTrack(track); addErr != nil {
+		t.Fatal(addErr)
 	}
 	signal, err := dialSignaling(context.Background(), "ws"+peer.server.URL[4:]+"?token=t&userId=42", p, nil)
 	if err != nil {

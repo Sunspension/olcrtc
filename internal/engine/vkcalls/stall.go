@@ -93,8 +93,9 @@ func (w *stallWatch) offer(sdp string) (string, bool) {
 			kept = append(kept, at)
 		}
 	}
-	w.restarted = append(kept, now)
-	if len(w.restarted) >= stallRestarts {
+	kept = append(kept, now)
+	w.restarted = kept
+	if len(kept) >= stallRestarts {
 		return reasonICERestartLoop, true
 	}
 	return "", false

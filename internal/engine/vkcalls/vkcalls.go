@@ -480,7 +480,7 @@ func waitOffer(ctx context.Context, signal *signalingClient) notification {
 	for {
 		select {
 		case note := <-signal.Notifications():
-			if note.Notification == "producer-updated" && note.Description != "" {
+			if note.Notification == noteProducer && note.Description != "" {
 				return note
 			}
 		case <-timer.C:
@@ -511,24 +511,8 @@ func (s *Session) run(gen *generation, connection notification) {
 				if id, err := decimalID(note.ParticipantID); err == nil && id != gen.signal.Self() && gen.noteParticipant(id) {
 					gen.subscribeAll()
 				}
-			case "producer-updated":
-				if note.Description == "" {
-					continue
-				}
-				// The loop's third restart is not answered: the attempt
-				// is given up instead (stall.go).
-				if reason, stalled := gen.watch.offer(note.Description); stalled {
-					s.linkLost(gen, reason)
-					continue
-				}
-				if note.SessionID == gen.sessionID {
-					continue
-				}
-				gen.sessionID = note.SessionID
-				if err := s.reanswer(gen, note.Description); err != nil {
-					logger.Debugf("vkcalls: renegotiation: %v", err)
-					s.linkLost(gen, reasonRenegotiation)
-				}
+			case noteProducer:
+				s.onProducerUpdated(gen, note)
 			case "hungup":
 				if id, err := decimalID(note.ParticipantID); err == nil {
 					gen.removeStream(id)
@@ -540,6 +524,29 @@ func (s *Session) run(gen *generation, connection notification) {
 			s.linkLost(gen, reasonSignalingClosed)
 			return
 		}
+	}
+}
+
+// onProducerUpdated answers a renegotiation offer of a new producer session.
+// A VK_TEAMS attempt's watch judges the offer first: the loop's third ICE
+// restart is not answered, the attempt is given up instead (stall.go).
+//
+// ai-generated: split out of run with the watch (the VK_TEAMS stall).
+func (s *Session) onProducerUpdated(gen *generation, note notification) {
+	if note.Description == "" {
+		return
+	}
+	if reason, stalled := gen.watch.offer(note.Description); stalled {
+		s.linkLost(gen, reason)
+		return
+	}
+	if note.SessionID == gen.sessionID {
+		return
+	}
+	gen.sessionID = note.SessionID
+	if err := s.reanswer(gen, note.Description); err != nil {
+		logger.Debugf("vkcalls: renegotiation: %v", err)
+		s.linkLost(gen, reasonRenegotiation)
 	}
 }
 

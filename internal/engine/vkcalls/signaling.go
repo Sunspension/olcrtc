@@ -51,6 +51,7 @@ const (
 	fieldPeerID      = "peerId"
 	noteConnection   = "connection"
 	noteTopology     = "topology-changed"
+	noteProducer     = "producer-updated"
 	frameTypeError   = "error"
 	reasonHungup     = "HUNGUP"
 	topologyServer   = "SERVER"
