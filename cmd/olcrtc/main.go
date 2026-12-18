@@ -23,6 +23,7 @@ import (
 	lksdk "github.com/owenewans/owenlivekit/v2"
 
 	"github.com/openlibrecommunity/olcrtc/internal/app/session"
+	"github.com/openlibrecommunity/olcrtc/internal/auth"
 	configpkg "github.com/openlibrecommunity/olcrtc/internal/config"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/names"
@@ -77,6 +78,9 @@ func main() {
 	// goroutine to stay ordered with everything already buffered in it.
 	if err != nil {
 		logger.Error(err)
+		if line := refusalLine(err); line != "" {
+			logger.Error(line)
+		}
 	}
 
 	flushStderrFilter()
@@ -88,6 +92,21 @@ func main() {
 
 func run() error {
 	return runWithArgs(os.Args[1:])
+}
+
+// refusalLine is the last line a run that ends on a refused join writes: the
+// service's reason as a bounded code (auth.Reasoned), for an operator's agent
+// that reads the log. A server refused at its first join exits before /stats
+// is ever asked, so the log is the only place the reason can be read; a
+// running server's refused rejoin shows in /stats instead. "" when the error
+// names no reason.
+//
+// ai-generated: the function (vkteams v0.18.0, reason codes).
+func refusalLine(err error) string {
+	if reason := auth.ReasonOf(err); reason != "" {
+		return "refused: reason=" + reason
+	}
+	return ""
 }
 
 func runWithArgs(args []string) error {
