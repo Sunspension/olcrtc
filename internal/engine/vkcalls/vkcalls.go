@@ -64,6 +64,8 @@ type Session struct {
 	endpoint string
 	peerID   string
 	iceJSON  string
+	// profile is the client this session speaks as (VK or VK_TEAMS).
+	profile clientProfile
 
 	video engine.VideoTrackState
 
@@ -77,6 +79,9 @@ type Session struct {
 	closeCh      chan struct{}
 	closeOnce    sync.Once
 	endOnce      sync.Once
+	// lostHandler hears a VK_TEAMS session's lost links (SetLinkLostHandler).
+	// ai-generated: this field.
+	lostHandler atomic.Pointer[func(string)]
 }
 
 // generation bundles everything one connection attempt owns, so closing it
@@ -101,20 +106,49 @@ type generation struct {
 	connected    chan struct{}
 	done         chan struct{}
 	doneOnce     sync.Once
+
+	// watch judges this attempt's link (nil for the VK profile), lose is
+	// the session's linkLost bound to it, and lost says it was reported.
+	// ai-generated: these fields (the VK_TEAMS stall).
+	watch *stallWatch
+	lose  func(reason string)
+	lost  atomic.Bool
 }
 
 // isDone says whether this attempt was torn down: a failure it raised after
 // that says nothing about the session (see reconnectAttempt).
 
 // New builds a VK Calls session from provider credentials.
+//
+// ai-generated: split into newSession so NewTeams can share it (vkteams).
 func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
+	return newSession(vkProfile, cfg)
+}
+
+// NewTeams builds a VK Teams (vkteams) session: the same engine over the
+// VK_TEAMS client profile (clientType VK_TEAMS, protocolVersion 6,
+// capabilities 253F, the endpoint's peerId identity; vkteams spike, sections
+// 1 and 12.4). The topology rule is the VK one and stays: the engine waits
+// for SERVER and recruits signaling-only guests to flip a fresh room -
+// recruit always; a DIRECT join without the recruit is not offered, since a
+// two-endpoint vkteams room never switches on its own and the lane is
+// measured on SERVER. The profile's change-media-settings carries no animoji
+// flag: the VK_TEAMS backend answers chgMs.prohibited to one (live probe).
+//
+// ai-generated: the constructor vkteams carrier).
+func NewTeams(_ context.Context, cfg engine.Config) (engine.Session, error) {
+	return newSession(vkTeamsProfile, cfg)
+}
+
+// newSession wires the session of one client profile.
+func newSession(p clientProfile, cfg engine.Config) (engine.Session, error) {
 	if cfg.URL == "" {
 		return nil, ErrNoEndpoint
 	}
 	s := &Session{
 		cfg: cfg, endpoint: cfg.URL,
 		peerID: cfg.Extra["peer_id_hint"], iceJSON: cfg.Extra["ice_servers"],
-		closeCh: make(chan struct{}),
+		profile: p, closeCh: make(chan struct{}),
 	}
 	s.Configure(engine.ReconnectorConfig{
 		MaxAttempts: maxReconnects,
@@ -146,7 +180,7 @@ func (s *Session) Connect(ctx context.Context) error {
 
 	// A fresh join carries no peer id: the hint names this client only to a
 	// retry join (tgt=retry), which the reconnect path issues.
-	signal, err := dialSignaling(ctx, s.endpoint, s.cfg.Resolver)
+	signal, err := dialSignaling(ctx, s.endpoint, s.profile, s.cfg.Resolver)
 	if err != nil {
 		return err
 	}
@@ -167,24 +201,15 @@ func (s *Session) Connect(ctx context.Context) error {
 		return err
 	}
 
-	gen := &generation{
-		signal:    signal,
-		shape:     NewShapeState(),
-		registry:  Registry{},
-		connected: make(chan struct{}),
-		done:      make(chan struct{}),
-	}
+	gen := s.newGeneration(signal)
 	offerNote := waitOffer(ctx, signal)
 	if offerNote.Description == "" {
 		signal.close()
 		return ErrOfferTimeout
 	}
 	gen.sessionID = offerNote.SessionID
-	if _, err := signal.command(ctx, "change-media-settings", map[string]any{
-		"mediaSettings": map[string]any{"isAudioEnabled": false, "isVideoEnabled": false,
-			"isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false,
-			"isAudioSharingEnabled": false, "isAnimojiEnabled": true},
-	}); err != nil {
+	gen.watch.seed(offerNote.Description)
+	if err := s.setMediaSettings(ctx, signal); err != nil {
 		signal.close()
 		return err
 	}
@@ -199,6 +224,39 @@ func (s *Session) Connect(ctx context.Context) error {
 	go gen.perfStatLoop()
 	go s.run(gen, connection) //nolint:contextcheck // the session owns its post-connect lifetime
 	return nil
+}
+
+// newGeneration starts the attempt over signal. A VK_TEAMS attempt carries
+// a stall watch.
+//
+// ai-generated: split out of Connect with the watch (the VK_TEAMS stall).
+func (s *Session) newGeneration(signal *signalingClient) *generation {
+	gen := &generation{
+		signal:    signal,
+		shape:     NewShapeState(),
+		registry:  Registry{},
+		connected: make(chan struct{}),
+		done:      make(chan struct{}),
+	}
+	if s.profile.watchesStall {
+		gen.watch = newStallWatch()
+	}
+	gen.lose = func(reason string) { s.linkLost(gen, reason) }
+	return gen
+}
+
+// setMediaSettings sends the change-media-settings command from the
+// session's profile. The flags are the profile's frozen wire constants: the
+// VK_TEAMS backend answers chgMs.prohibited to an animoji-enabled blob
+// (spike 12.4, probed live 2026-12-13), the VK one took the animoji flag of
+// the original capture.
+//
+// ai-generated: the method vkteams carrier; the payload moved into the
+// profile).
+func (s *Session) setMediaSettings(ctx context.Context, signal *signalingClient) error {
+	_, err := signal.command(ctx, "change-media-settings",
+		map[string]any{"mediaSettings": s.profile.mediaSettings})
+	return err
 }
 
 // waitConnected waits for the connection notification and, when the room
@@ -306,7 +364,7 @@ func (s *Session) negotiate(ctx context.Context, gen *generation, offer string) 
 				close(gen.connected)
 			}
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
-			s.reconnectAttempt(gen)
+			s.linkLost(gen, reasonPeerFailed)
 		case webrtc.PeerConnectionStateNew, webrtc.PeerConnectionStateConnecting,
 			webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateUnknown:
 		}
@@ -366,6 +424,7 @@ func (s *Session) openControlChannels(gen *generation, pc *webrtc.PeerConnection
 		gen.subscribeAll()
 	})
 	command.OnMessage(func(message webrtc.DataChannelMessage) {
+		gen.watch.replied()
 		logger.Debugf("vkcalls: command reply %x", message.Data)
 	})
 
@@ -421,7 +480,7 @@ func waitOffer(ctx context.Context, signal *signalingClient) notification {
 	for {
 		select {
 		case note := <-signal.Notifications():
-			if note.Notification == "producer-updated" && note.Description != "" {
+			if note.Notification == noteProducer && note.Description != "" {
 				return note
 			}
 		case <-timer.C:
@@ -452,15 +511,8 @@ func (s *Session) run(gen *generation, connection notification) {
 				if id, err := decimalID(note.ParticipantID); err == nil && id != gen.signal.Self() && gen.noteParticipant(id) {
 					gen.subscribeAll()
 				}
-			case "producer-updated":
-				if note.Description == "" || note.SessionID == gen.sessionID {
-					continue
-				}
-				gen.sessionID = note.SessionID
-				if err := s.reanswer(gen, note.Description); err != nil {
-					logger.Debugf("vkcalls: renegotiation: %v", err)
-					s.reconnectAttempt(gen)
-				}
+			case noteProducer:
+				s.onProducerUpdated(gen, note)
 			case "hungup":
 				if id, err := decimalID(note.ParticipantID); err == nil {
 					gen.removeStream(id)
@@ -469,9 +521,32 @@ func (s *Session) run(gen *generation, connection notification) {
 		case <-gen.signal.Closed():
 			// The supervisor owns the verdict: a rejoin is asked for, and the
 			// session only ends through its limit or the caller's policy.
-			s.reconnectAttempt(gen)
+			s.linkLost(gen, reasonSignalingClosed)
 			return
 		}
+	}
+}
+
+// onProducerUpdated answers a renegotiation offer of a new producer session.
+// A VK_TEAMS attempt's watch judges the offer first: the loop's third ICE
+// restart is not answered, the attempt is given up instead (stall.go).
+//
+// ai-generated: split out of run with the watch (the VK_TEAMS stall).
+func (s *Session) onProducerUpdated(gen *generation, note notification) {
+	if note.Description == "" {
+		return
+	}
+	if reason, stalled := gen.watch.offer(note.Description); stalled {
+		s.linkLost(gen, reason)
+		return
+	}
+	if note.SessionID == gen.sessionID {
+		return
+	}
+	gen.sessionID = note.SessionID
+	if err := s.reanswer(gen, note.Description); err != nil {
+		logger.Debugf("vkcalls: renegotiation: %v", err)
+		s.linkLost(gen, reasonRenegotiation)
 	}
 }
 
@@ -589,6 +664,11 @@ func (gen *generation) perfStatLoop() {
 		frame := encodePerfStatReport(gen.nextSeq(), received, received)
 		if err := gen.command.Send(frame); err != nil {
 			logger.Debugf("vkcalls: perf stat: %v", err)
+			continue
+		}
+		// ai-generated: this block (the VK_TEAMS stall).
+		if reason, stalled := gen.watch.tick(); stalled {
+			gen.lose(reason)
 		}
 	}
 }
@@ -655,6 +735,40 @@ func (s *Session) reconnectAttempt(gen *generation) {
 	}
 	s.Request(s.closed.Load(), s.reconnecting.Load())
 }
+
+// linkLost is every road out of an attempt the engine takes on its own. The
+// rejoin is asked for as before; a VK_TEAMS session first reports the link
+// lost, once per attempt, so a server's /stats stops reading up while the
+// rebuild - hangup, a new guest, a fresh join - runs. The rebuild's end is
+// reported as before, through the reconnect callback.
+//
+// ai-generated: the whole function (the VK_TEAMS stall).
+func (s *Session) linkLost(gen *generation, reason string) {
+	if s.closed.Load() || gen.isDone() {
+		return
+	}
+	if s.profile.watchesStall && gen.lost.CompareAndSwap(false, true) {
+		logger.Warnf("vkcalls: link lost (%s) - rejoining as a new guest", reason)
+		if cb := s.lostHandler.Load(); cb != nil {
+			(*cb)(reason)
+		}
+	}
+	s.reconnectAttempt(gen)
+}
+
+// SetLinkLostHandler implements engine.LinkLossSource. Only a VK_TEAMS
+// session calls it; cb runs on the engine's goroutine and must not block.
+//
+// ai-generated: the whole method (the VK_TEAMS stall).
+func (s *Session) SetLinkLostHandler(cb func(reason string)) {
+	if cb == nil {
+		s.lostHandler.Store(nil)
+		return
+	}
+	s.lostHandler.Store(&cb)
+}
+
+var _ engine.LinkLossSource = (*Session)(nil)
 
 func (gen *generation) isDone() bool {
 	select {

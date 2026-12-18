@@ -1,0 +1,9 @@
+﻿# verbatim grep patterns for vkcalls.bundle.js (VK Calls SDK 2.8.13-beta.12, Myteam web client)
+Mf=\{
+_buildSignalingEndpoint\(
+RETRY="
+request-realloc
+HUNGUP="HUNGUP"
+_preareStartConversationData
+forceRelayPolicy
+joinConversationByLink\(r

@@ -1,0 +1,19 @@
+{
+  "response": {
+    "data": {
+      "aimsid": "\u003cREDACTED\u003e",
+      "fetchBaseURL": "https://u.myteam.vmailru.net/api/v150/bos/nicq-b007h/aim/fetchEvents?aimsid=\u003cREDACTED\u003e\u0026first=1\u0026rnd=1797188873.54806",
+      "myInfo": {
+        "aimId": "e28620abdc9be8@guest",
+        "displayId": "e28620abdc9be8@guest",
+        "globalFlags": 32,
+        "hasMail": 1,
+        "userType": "interop"
+      },
+      "ts": 1797188873
+    },
+    "statusCode": 200,
+    "statusDetailCode": 1,
+    "statusText": "Ok.  statusDetailCode 1"
+  }
+}

@@ -49,7 +49,7 @@ func TestStatsHandlerServesContractJSON(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/stats", http.NoBody)
-	m.statsHandler(func() LinkState { return LinkUp }).ServeHTTP(rec, req)
+	m.statsHandler(func() LinkState { return LinkUp }, noReason).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
@@ -78,7 +78,7 @@ func TestStatsHandlerReportsTheLinkState(t *testing.T) {
 
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/stats", http.NoBody)
-			m.statsHandler(func() LinkState { return state }).ServeHTTP(rec, req)
+			m.statsHandler(func() LinkState { return state }, noReason).ServeHTTP(rec, req)
 
 			var body StatsBody
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -108,5 +108,43 @@ func TestStatsHandlerReportsTheLinkState(t *testing.T) {
 				t.Fatalf("link = %s, want %s", got, strconv.Quote(string(state)))
 			}
 		})
+	}
+}
+
+// noReason is a reason source that has none.
+func noReason() string { return "" }
+
+// TestStatsHandlerReportsTheReasonOnlyWhileTheLinkIsNotUp pins the reason
+// field an operator's agent reads beside link: a refused join's bounded code
+// while the server is connecting or down, never while it is up, and absent
+// when no refusal named one.
+//
+// ai-generated: the test (vkteams v0.18.0, reason codes).
+func TestStatsHandlerReportsTheReasonOnlyWhileTheLinkIsNotUp(t *testing.T) {
+	for _, tc := range []struct {
+		state  LinkState
+		reason string
+		want   string
+	}{
+		{LinkConnecting, "link_unknown", "link_unknown"},
+		{LinkDown, "guests_refused", "guests_refused"},
+		{LinkUp, "link_unknown", ""},
+		{LinkDown, "", ""},
+	} {
+		m := newMeter()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/stats", http.NoBody)
+		m.statsHandler(func() LinkState { return tc.state }, func() string { return tc.reason }).ServeHTTP(rec, req)
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("bad json: %v (%s)", err, rec.Body.String())
+		}
+		got, present := raw["reason"]
+		switch {
+		case tc.want == "" && present:
+			t.Errorf("%s/%q: reason present: %s", tc.state, tc.reason, rec.Body.String())
+		case tc.want != "" && string(got) != strconv.Quote(tc.want):
+			t.Errorf("%s/%q: reason = %s, want %q", tc.state, tc.reason, got, tc.want)
+		}
 	}
 }

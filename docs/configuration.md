@@ -45,6 +45,10 @@ Ready-made examples:
 - [`client.wbstream.seichannel.yaml`](./examples/client/client.wbstream.seichannel.yaml) - wbstream + seichannel cnc
 - [`server.wbstream.vp8channel.yaml`](./examples/server/server.wbstream.vp8channel.yaml) - wbstream + vp8channel srv
 - [`client.wbstream.vp8channel.yaml`](./examples/client/client.wbstream.vp8channel.yaml) - wbstream + vp8channel cnc
+- [`server.vkteams.videochannel.yaml`](./examples/server.vkteams.videochannel.yaml) - vkteams + videochannel srv
+- [`client.vkteams.videochannel.yaml`](./examples/client.vkteams.videochannel.yaml) - vkteams + videochannel cnc
+- [`server.vkteams.vp8channel.yaml`](./examples/server.vkteams.vp8channel.yaml) - vkteams + vp8channel srv (the lane the ProofKit network serves)
+- [`client.vkteams.vp8channel.yaml`](./examples/client.vkteams.vp8channel.yaml) - vkteams + vp8channel cnc
 - [`failover.yaml`](./examples/failover.yaml) - failover
 
 ## Schema
@@ -52,7 +56,7 @@ Ready-made examples:
 | YAML path | Meaning |
 |---|---|
 | `mode` | `srv`, `cnc` or `gen` |
-| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `none` |
+| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `max`, `vkteams`, `none` |
 | `auth.token` | optional pre-issued provider account token |
 | `room.id` | room ID/URL for the chosen provider |
 | `room.channel` | optional channel ID for peer-routing scenarios |
@@ -87,7 +91,7 @@ Ready-made examples:
 | `failover.max_cycles` | how many full passes over the profiles to do; `0` = infinite |
 | `data` | optional: directory holding `names`/`surnames` files that override the built-in display-name dictionaries. Resolved relative to the YAML file |
 | `debug` | verbose logging |
-| `stats.listen` | loopback address serving `GET /stats` with per-key byte totals, e.g. `127.0.0.1:9464`; empty disables |
+| `stats.listen` | loopback address serving `GET /stats` with per-key byte totals, e.g. `127.0.0.1:9464`; empty disables. The body also says `link` (`connecting`, `up`, `down`) and, while the link is not `up`, `reason`: the code a service gave for refusing the join (`vkteams`: `link_unknown`, `guests_refused`, `vk_error`); a network failure gives none. A `vkteams` link the engine finds lost on its own (an ICE restart loop, a silent SFU, a failed peer connection, a closed socket) reads `down` from that moment until its rejoin is back |
 | `access_log` | server only: a FIFO the server writes an access line to for every stream it opens and every new UDP destination of a session (see [Access lines](#access-lines)). Resolved relative to the YAML file; empty, the default, writes nothing |
 
 `crypto.key_file` is read relative to the YAML file. You cannot set `crypto.key` and `crypto.key_file` at the same time.
@@ -290,7 +294,11 @@ a bare slug or `dion://abc-def-ghi` also work): both ends join as guests, with
 no DION account or secret; for `ktalk` turn guest access on for a Kontur Talk
 room and paste its link (`https://acme.ktalk.ru/abcdefghijkl`, the space and
 the room written in lower case) with `transport: datachannel`: both ends join
-as guests, with no Kontur account or secret.
+as guests, with no Kontur account or secret; for `vkteams` paste a VK Teams
+call join link (`https://calls.myteam.mail.ru/join/<hash>`, a bare hash or
+the web client's `call_id` form also work): both ends join as guests, with
+no account or secret, and the engine waits for the room's SERVER topology
+the way the vkcalls engine does.
 
 A fresh VK room keeps its first participants in DIRECT topology: two alone
 never switch it, a third simultaneous participant does, and SERVER sticks

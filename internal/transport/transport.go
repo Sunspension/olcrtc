@@ -161,6 +161,17 @@ type LinkHealthObserver interface {
 	NotifyLinkHealth(unhealthy bool)
 }
 
+// LinkLossReporter is implemented by transports whose carrier session can
+// find its link lost on its own while every state it reads still says up,
+// and rebuild it. SetLinkLostHandler registers cb for that and says whether
+// the carrier under this transport reports at all. cb runs when the rebuild
+// is asked for, before it runs; the rebuild's end is the reconnect callback.
+//
+// ai-generated: this interface (the VK_TEAMS stall).
+type LinkLossReporter interface {
+	SetLinkLostHandler(cb func(reason string)) bool
+}
+
 // PeerResetter is implemented by transports (and engines) that latch onto a
 // single remote peer and can be told to forget it, so the next frame from any
 // peer re-latches. Used when a session is torn down and rebuilt.

@@ -100,9 +100,16 @@ type StatsBody struct {
 	// Link says whether the server is joined to its room (see LinkState).
 	// It was added beside the totals rather than inside them so a parser
 	// that only knows the totals keeps working.
-	Link  LinkState                 `json:"link"`
-	Keys  map[string]StatsDirection `json:"keys"`
-	Total StatsDirection            `json:"total"`
+	Link LinkState `json:"link"`
+	// Reason is why the service refused the last join, as a bounded code
+	// (auth.Reasoned: link_unknown, guests_refused, vk_error for vkteams),
+	// while the link is not up; absent when the link is up or no refusal
+	// named one (a network failure names none).
+	//
+	// ai-generated: the field (vkteams v0.18.0, reason codes).
+	Reason string                    `json:"reason,omitempty"`
+	Keys   map[string]StatsDirection `json:"keys"`
+	Total  StatsDirection            `json:"total"`
 }
 
 // snapshot copies the current counters for serialization.
@@ -118,16 +125,21 @@ func (m *meter) snapshot() StatsBody {
 	return resp
 }
 
-// statsHandler serves GET /stats with the current snapshot as JSON. link is
-// read per request - the carrier state at the moment the agent asked, not at
-// the moment the listener was bound - and must not be nil.
+// statsHandler serves GET /stats with the current snapshot as JSON. link and
+// reason are read per request - the carrier state at the moment the agent
+// asked, not at the moment the listener was bound - and must not be nil.
+// The reason is reported only while the link is not up.
 //
-// ai-generated: the link parameter and the StatsBody field it fills.
-func (m *meter) statsHandler(link func() LinkState) http.Handler {
+// ai-generated: the link and reason parameters and the StatsBody fields they
+// fill.
+func (m *meter) statsHandler(link func() LinkState, reason func() string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
 		body := m.snapshot()
 		body.Link = link()
+		if body.Link != LinkUp {
+			body.Reason = reason()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(body)
 	})

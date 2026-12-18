@@ -41,6 +41,17 @@ func (s *Server) bringUpLink(ctx context.Context, cfg Config, cancel context.Can
 			s.handleReconnect(ctx)
 		}
 	})
+	// A carrier that finds its link lost on its own (VK Teams: a stall, a
+	// failed peer connection, a closed socket) rebuilds it itself. /stats
+	// reads down from that moment until the rebuild's reconnect callback
+	// has the session back, as it does for a rebuild the server asks for.
+	// ai-generated: this block (the VK_TEAMS stall).
+	if reporter, ok := ln.(transport.LinkLossReporter); ok {
+		reporter.SetLinkLostHandler(func(reason string) {
+			logger.Warnf("Server link lost: %s - the carrier rejoins", reason)
+			s.setLinkState(LinkDown)
+		})
+	}
 	logger.Infof("Connecting transport=%s provider=%s ...", cfg.Transport, cfg.Provider)
 	if s.peerLn == nil {
 		s.installSession()

@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +29,9 @@ type fakeSFU struct {
 	mu       sync.Mutex
 	seenPong bool
 	reject   bool
+	// onCommand, when set, hears the name of every command before it is
+	// answered. ai-generated: this field (the stall tests).
+	onCommand func(command string)
 }
 
 func (f *fakeSFU) write(frame any) {
@@ -56,6 +62,9 @@ func (f *fakeSFU) serve() {
 		command, isString := frame["command"].(string)
 		if !isString {
 			continue
+		}
+		if f.onCommand != nil {
+			f.onCommand(command)
 		}
 		reply := map[string]any{"sequence": frame["sequence"], "response": command, "type": "response"}
 		if f.reject {
@@ -92,7 +101,7 @@ func TestSignalingCommandFlow(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := dialSignaling(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", nil)
+	client, err := dialSignaling(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", vkProfile, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +175,7 @@ func TestSignalingCommandFlow(t *testing.T) {
 }
 
 func TestSignalingURL(t *testing.T) {
-	got, err := signalingURL("wss://calls.example.okcdn.ru/fb?token=t&userId=1")
+	got, err := signalingURL("wss://calls.example.okcdn.ru/fb?token=t&userId=1", vkProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,8 +184,130 @@ func TestSignalingURL(t *testing.T) {
 			t.Fatalf("url %q missing %q", got, want)
 		}
 	}
-	if _, err := signalingURL("https://calls.example/"); err == nil {
+	if _, err := signalingURL("https://calls.example/", vkProfile); err == nil {
 		t.Fatal("expected endpoint error")
+	}
+}
+
+// ai-generated: the VK_TEAMS profile of the same URL builder and the
+// identity key it reads the self participant by vkteams carrier).
+func TestSignalingTeamsURL(t *testing.T) {
+	endpoint := "wss://videowebrtc.example.okcdn.ru/ws2?externalUserId=e28620abdc9be8%40guest&conversationId=c&token=t&peerId=5195402978432644"
+	got, err := signalingURL(endpoint, vkTeamsProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"platform=WEB", "appVersion=0.0.0", "version=6", "capabilities=253F",
+		"clientType=VK_TEAMS", "tgt=join",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("url %q missing %q", got, want)
+		}
+	}
+	// The identity query rides the endpoint untouched; the clientType the
+	// server requires beside externalUserId is what the builder adds.
+	if self := selfParticipant(endpoint, vkTeamsProfile); self != "5195402978432644" {
+		t.Fatalf("self = %q, want the endpoint's peerId", self)
+	}
+	if self := selfParticipant(endpoint, vkProfile); self != "" {
+		t.Fatalf("VK profile read %q from a VK_TEAMS endpoint, want empty", self)
+	}
+}
+
+// mediaFakeSFU records every command frame and answers each with its
+// sequence, so a test can assert the exact wire bytes a command carried.
+type mediaFakeSFU struct {
+	conn   *websocket.Conn
+	mu     sync.Mutex
+	frames chan string
+}
+
+func (f *mediaFakeSFU) serve() {
+	for {
+		_, data, err := f.conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var frame struct {
+			Command  string `json:"command"`
+			Sequence int64  `json:"sequence"`
+		}
+		if json.Unmarshal(data, &frame) != nil || frame.Command == "" {
+			continue
+		}
+		f.mu.Lock()
+		f.frames <- string(data)
+		f.mu.Unlock()
+		_ = f.conn.WriteJSON(map[string]any{
+			"stamp": 0, "sequence": frame.Sequence, "response": frame.Command, "type": "response",
+		})
+	}
+}
+
+// TestMediaSettingsFollowTheProfile pins the change-media-settings frame
+// each profile sends. The VK_TEAMS backend answers chgMs.prohibited to a
+// blob that enables animoji (probed live, 2026-12-13): the teams frame must
+// carry the accepted flag set, the VK frame must keep its captured one.
+//
+// ai-generated: the test vkteams carrier).
+func TestMediaSettingsFollowTheProfile(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	for _, tc := range []struct {
+		name    string
+		profile clientProfile
+	}{
+		{"vk", vkProfile},
+		{"vkteams", vkTeamsProfile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsfu := &mediaFakeSFU{frames: make(chan string, 8)}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				fsfu.conn = conn
+				fsfu.serve()
+			}))
+			defer server.Close()
+
+			client, err := dialSignaling(context.Background(),
+				"ws"+server.URL[4:]+"?token=t&userId=42", tc.profile, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.close()
+			s := &Session{profile: tc.profile}
+			if err := s.setMediaSettings(context.Background(), client); err != nil {
+				t.Fatalf("setMediaSettings: %v", err)
+			}
+			var raw string
+			select {
+			case raw = <-fsfu.frames:
+			case <-time.After(2 * time.Second):
+				t.Fatal("no change-media-settings frame arrived")
+			}
+			var frame struct {
+				Command       string         `json:"command"`
+				Sequence      int64          `json:"sequence"`
+				MediaSettings map[string]any `json:"mediaSettings"` //nolint:tagliatelle // the wire's camelCase name
+			}
+			if err := json.Unmarshal([]byte(raw), &frame); err != nil {
+				t.Fatalf("frame %s: %v", raw, err)
+			}
+			if frame.Command != "change-media-settings" || frame.Sequence != 1 {
+				t.Fatalf("frame head: %s", raw)
+			}
+			// The exact flag set of the profile: VK keeps its captured
+			// animoji-enabled blob, VK_TEAMS the accepted one without it.
+			if !reflect.DeepEqual(frame.MediaSettings, tc.profile.mediaSettings) {
+				t.Fatalf("mediaSettings = %v, want %v", frame.MediaSettings, tc.profile.mediaSettings)
+			}
+			if tc.profile.clientType == "VK_TEAMS" && strings.Contains(raw, "Animoji") {
+				t.Fatalf("the VK_TEAMS frame carries an animoji flag (chgMs.prohibited live): %s", raw)
+			}
+		})
 	}
 }
 
@@ -240,7 +371,7 @@ func TestSignalingLargeCommandIsOneFrame(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := dialSignaling(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", nil)
+	client, err := dialSignaling(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", vkProfile, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +444,7 @@ func TestSignalingWaitsForServerTopology(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := dialSignaling(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", nil)
+	client, err := dialSignaling(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", vkProfile, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +538,7 @@ func TestRecruitFlipsFreshRoom(t *testing.T) {
 			return engine.Credentials{URL: endpoint}, nil
 		},
 	}}
-	signal, err := dialSignaling(context.Background(), endpoint, nil)
+	signal, err := dialSignaling(context.Background(), endpoint, vkProfile, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +584,7 @@ func TestSignalingSilenceClosesTheSocket(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := dialSignalingWithin(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", nil, 300*time.Millisecond)
+	client, err := dialSignalingWithin(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", vkProfile, nil, 300*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +629,7 @@ func TestSignalingPingsKeepTheSocket(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := dialSignalingWithin(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", nil, 400*time.Millisecond)
+	client, err := dialSignalingWithin(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", vkProfile, nil, 400*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,5 +638,52 @@ func TestSignalingPingsKeepTheSocket(t *testing.T) {
 	case <-client.Closed():
 		t.Fatal("a pinged signaling socket was closed")
 	case <-time.After(1500 * time.Millisecond):
+	}
+}
+
+// No signalling error names the endpoint: it carries the join token. A
+// malformed endpoint, a refused connection, a refused handshake and a
+// url.Error from the dialer all say what failed without it.
+//
+// ai-generated: the test (vkteams v0.18.0, log hygiene).
+func TestSignalingErrorsNameNoEndpoint(t *testing.T) {
+	const secret = "SECRET-TOKEN"
+	for _, endpoint := range []string{
+		"wss://videowebrtc.example.okcdn.ru/ws2%zz?token=" + secret,
+		"https://videowebrtc.example.okcdn.ru/ws2?token=" + secret,
+	} {
+		_, err := signalingURL(endpoint, vkTeamsProfile)
+		if !errors.Is(err, ErrSignalingEndpoint) || strings.Contains(err.Error(), secret) {
+			t.Fatalf("signalingURL error = %v", err)
+		}
+	}
+
+	// A port nothing listens on.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := ln.Addr().String()
+	_ = ln.Close()
+	_, err = dialSignaling(context.Background(), "ws://"+closed+"/ws2?token="+secret+"&peerId=1", vkTeamsProfile, nil)
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("refused connection: %v", err)
+	}
+
+	// A server that refuses the upgrade.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}))
+	defer server.Close()
+	_, err = dialSignaling(context.Background(), "ws"+server.URL[4:]+"/ws2?token="+secret+"&peerId=1", vkTeamsProfile, nil)
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("refused handshake: %v", err)
+	}
+
+	// A url.Error, as a dialer's proxy or parse step returns one.
+	inner := errors.New("proxyconnect tcp: connection refused")
+	wrapped := withoutURL(&url.Error{Op: "Get", URL: "wss://videowebrtc.example.okcdn.ru/ws2?token=" + secret, Err: inner})
+	if strings.Contains(wrapped.Error(), secret) || !errors.Is(wrapped, inner) {
+		t.Fatalf("withoutURL = %v", wrapped)
 	}
 }

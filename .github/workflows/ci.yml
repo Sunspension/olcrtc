@@ -333,6 +333,10 @@ jobs:
           entries() { printf '%s\n' "$1" | tr ',' '\n' | tr '\r' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d'; }
           # The runner reads the rest of the line and turns %25 back into %.
           mask() { if [ -n "$1" ]; then printf '::add-mask::%s\n' "${1//%/%25}"; fi; }
+          # Lower case without the bash 4 ${var,,} expansion: the runner's
+          # bash has it, a mac developer's /bin/bash (3.2) answers "bad
+          # substitution" and aborts the whole step.
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
           # A pool entry, and the room id its URL ends in: the engine logs it bare.
           while IFS= read -r e; do
             mask "$e"
@@ -363,7 +367,7 @@ jobs:
             host="$(sed -E 's|^[A-Za-z]+://||; s|[/?#].*||' <<<"$e")"
             room="$(sed -E 's|^[A-Za-z]+://||; s|[?#].*||; s|/+$||; s|.*/||' <<<"$e")"
             label="${host%%.*}"
-            for v in "$host" "${host,,}" "$label" "${label,,}" "$room" "${room,,}"; do
+            for v in "$host" "$(lower "$host")" "$label" "$(lower "$label")" "$room" "$(lower "$room")"; do
               if [ "${#v}" -ge 3 ]; then mask "$v"; fi
             done
           done < <(entries "$GATE_KTALK_ROOMS")
