@@ -365,3 +365,55 @@ func TestALostLinkIsReportedOnlyByTheTeamsProfile(t *testing.T) {
 		})
 	}
 }
+
+// TestATeamsSocketTakenForDeadHangsUpFirst is the frozen client of the live
+// run (2026-12-18): the socket outlived the freeze, its read deadline ended
+// it, and the old guest stayed in the room until VK's own timeout, 116 s
+// later. A VK_TEAMS socket ended by its silence sends the hangup before it
+// closes, so the rejoin leaves no ghost; a VK socket closes as before.
+func TestATeamsSocketTakenForDeadHangsUpFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile clientProfile
+		hangup  bool
+	}{
+		{"vkteams", vkTeamsProfile, true},
+		{"vk", vkProfile, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+			heard := make(chan string, 4)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				// Open, silent, reading: the peer of a socket that outlived a freeze.
+				fsfu := &fakeSFU{conn: conn, onCommand: func(command string) { heard <- command }}
+				fsfu.serve()
+			}))
+			defer server.Close()
+
+			client, err := dialSignalingWithin(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42",
+				tc.profile, nil, 300*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-client.Closed():
+			case <-time.After(5 * time.Second):
+				t.Fatal("a silent signaling socket was not closed")
+			}
+			select {
+			case command := <-heard:
+				if !tc.hangup || command != "hangup" {
+					t.Fatalf("the silent socket sent %q before it closed; hangup wanted: %v", command, tc.hangup)
+				}
+			case <-time.After(500 * time.Millisecond):
+				if tc.hangup {
+					t.Fatal("a VK Teams socket taken for dead closed without a hangup")
+				}
+			}
+		})
+	}
+}

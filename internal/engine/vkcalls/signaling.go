@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -148,6 +149,9 @@ type signalingClient struct {
 	self     string
 	// silence: how long readLoop waits for any frame (signalingSilence).
 	silence time.Duration
+	// leaveOnSilence: a socket ended by its silence sends the hangup first
+	// (VK_TEAMS, watchesStall). ai-generated: this field.
+	leaveOnSilence bool
 
 	notifications chan notification
 	closed        chan struct{}
@@ -194,11 +198,12 @@ func dialSignalingWithin(
 		return nil, fmt.Errorf("vkcalls: signaling dial: %w", withoutURL(err))
 	}
 	client := &signalingClient{
-		conn:          conn,
-		self:          selfParticipant(endpoint, p),
-		silence:       silence,
-		notifications: make(chan notification, 16),
-		closed:        make(chan struct{}),
+		conn:           conn,
+		self:           selfParticipant(endpoint, p),
+		silence:        silence,
+		notifications:  make(chan notification, 16),
+		closed:         make(chan struct{}),
+		leaveOnSilence: p.watchesStall, // ai-generated (the VK_TEAMS stall)
 	}
 	go client.readLoop()
 	return client, nil
@@ -278,6 +283,7 @@ func (c *signalingClient) readLoop() {
 		}
 		messageType, data, err := c.conn.ReadMessage()
 		if err != nil {
+			c.leaveIfSilent(err)
 			return
 		}
 		if messageType != websocket.TextMessage {
@@ -396,6 +402,20 @@ func (c *signalingClient) write(messageType int, data []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	return c.conn.WriteMessage(messageType, data) //nolint:wrapcheck // transport-level failure, caller logs
+}
+
+// leaveIfSilent sends the hangup on a VK_TEAMS socket its silence ended. A
+// socket that outlived a frozen process is often still open at VK's end:
+// without the hangup the old guest stays in the room until VK times it out
+// (116 s in the live run of 2026-12-18), beside the new guest the rejoin
+// brings. A socket the peer closed refuses the write, which is harmless.
+//
+// ai-generated: the whole function (the VK_TEAMS stall).
+func (c *signalingClient) leaveIfSilent(err error) {
+	var netErr net.Error
+	if c.leaveOnSilence && errors.As(err, &netErr) && netErr.Timeout() {
+		c.hangup()
+	}
 }
 
 // hangup leaves the conversation best-effort before close.
