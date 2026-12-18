@@ -107,6 +107,27 @@ func OnKeyframeRequest(session any, cb func()) bool {
 	return true
 }
 
+// SetLinkLostHandler forwards cb to an engine that reports the links it
+// finds lost on its own, and says whether it does.
+//
+// ai-generated: this method (the VK_TEAMS stall).
+func (v *EngineVideoSession) SetLinkLostHandler(cb func(reason string)) bool {
+	return OnLinkLost(v.session, cb)
+}
+
+// OnLinkLost registers cb with a session that reports lost links and says
+// whether it is one.
+//
+// ai-generated: this function (the VK_TEAMS stall).
+func OnLinkLost(session any, cb func(reason string)) bool {
+	source, ok := session.(engine.LinkLossSource)
+	if !ok {
+		return false
+	}
+	source.SetLinkLostHandler(cb)
+	return true
+}
+
 // Connect brings up the underlying engine session.
 func (v *EngineVideoSession) Connect(ctx context.Context) error {
 	if err := v.session.Connect(ctx); err != nil {

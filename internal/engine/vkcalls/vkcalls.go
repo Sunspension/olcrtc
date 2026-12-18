@@ -79,6 +79,9 @@ type Session struct {
 	closeCh      chan struct{}
 	closeOnce    sync.Once
 	endOnce      sync.Once
+	// lostHandler hears a VK_TEAMS session's lost links (SetLinkLostHandler).
+	// ai-generated: this field.
+	lostHandler atomic.Pointer[func(string)]
 }
 
 // generation bundles everything one connection attempt owns, so closing it
@@ -103,6 +106,13 @@ type generation struct {
 	connected    chan struct{}
 	done         chan struct{}
 	doneOnce     sync.Once
+
+	// watch judges this attempt's link (nil for the VK profile), lose is
+	// the session's linkLost bound to it, and lost says it was reported.
+	// ai-generated: these fields (the VK_TEAMS stall).
+	watch *stallWatch
+	lose  func(reason string)
+	lost  atomic.Bool
 }
 
 // isDone says whether this attempt was torn down: a failure it raised after
@@ -191,19 +201,14 @@ func (s *Session) Connect(ctx context.Context) error {
 		return err
 	}
 
-	gen := &generation{
-		signal:    signal,
-		shape:     NewShapeState(),
-		registry:  Registry{},
-		connected: make(chan struct{}),
-		done:      make(chan struct{}),
-	}
+	gen := s.newGeneration(signal)
 	offerNote := waitOffer(ctx, signal)
 	if offerNote.Description == "" {
 		signal.close()
 		return ErrOfferTimeout
 	}
 	gen.sessionID = offerNote.SessionID
+	gen.watch.seed(offerNote.Description)
 	if err := s.setMediaSettings(ctx, signal); err != nil {
 		signal.close()
 		return err
@@ -219,6 +224,25 @@ func (s *Session) Connect(ctx context.Context) error {
 	go gen.perfStatLoop()
 	go s.run(gen, connection) //nolint:contextcheck // the session owns its post-connect lifetime
 	return nil
+}
+
+// newGeneration starts the attempt over signal. A VK_TEAMS attempt carries
+// a stall watch.
+//
+// ai-generated: split out of Connect with the watch (the VK_TEAMS stall).
+func (s *Session) newGeneration(signal *signalingClient) *generation {
+	gen := &generation{
+		signal:    signal,
+		shape:     NewShapeState(),
+		registry:  Registry{},
+		connected: make(chan struct{}),
+		done:      make(chan struct{}),
+	}
+	if s.profile.watchesStall {
+		gen.watch = newStallWatch()
+	}
+	gen.lose = func(reason string) { s.linkLost(gen, reason) }
+	return gen
 }
 
 // setMediaSettings sends the change-media-settings command from the
@@ -340,7 +364,7 @@ func (s *Session) negotiate(ctx context.Context, gen *generation, offer string) 
 				close(gen.connected)
 			}
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
-			s.reconnectAttempt(gen)
+			s.linkLost(gen, reasonPeerFailed)
 		case webrtc.PeerConnectionStateNew, webrtc.PeerConnectionStateConnecting,
 			webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateUnknown:
 		}
@@ -400,6 +424,7 @@ func (s *Session) openControlChannels(gen *generation, pc *webrtc.PeerConnection
 		gen.subscribeAll()
 	})
 	command.OnMessage(func(message webrtc.DataChannelMessage) {
+		gen.watch.replied()
 		logger.Debugf("vkcalls: command reply %x", message.Data)
 	})
 
@@ -487,13 +512,22 @@ func (s *Session) run(gen *generation, connection notification) {
 					gen.subscribeAll()
 				}
 			case "producer-updated":
-				if note.Description == "" || note.SessionID == gen.sessionID {
+				if note.Description == "" {
+					continue
+				}
+				// The loop's third restart is not answered: the attempt
+				// is given up instead (stall.go).
+				if reason, stalled := gen.watch.offer(note.Description); stalled {
+					s.linkLost(gen, reason)
+					continue
+				}
+				if note.SessionID == gen.sessionID {
 					continue
 				}
 				gen.sessionID = note.SessionID
 				if err := s.reanswer(gen, note.Description); err != nil {
 					logger.Debugf("vkcalls: renegotiation: %v", err)
-					s.reconnectAttempt(gen)
+					s.linkLost(gen, reasonRenegotiation)
 				}
 			case "hungup":
 				if id, err := decimalID(note.ParticipantID); err == nil {
@@ -503,7 +537,7 @@ func (s *Session) run(gen *generation, connection notification) {
 		case <-gen.signal.Closed():
 			// The supervisor owns the verdict: a rejoin is asked for, and the
 			// session only ends through its limit or the caller's policy.
-			s.reconnectAttempt(gen)
+			s.linkLost(gen, reasonSignalingClosed)
 			return
 		}
 	}
@@ -623,6 +657,11 @@ func (gen *generation) perfStatLoop() {
 		frame := encodePerfStatReport(gen.nextSeq(), received, received)
 		if err := gen.command.Send(frame); err != nil {
 			logger.Debugf("vkcalls: perf stat: %v", err)
+			continue
+		}
+		// ai-generated: this block (the VK_TEAMS stall).
+		if reason, stalled := gen.watch.tick(); stalled {
+			gen.lose(reason)
 		}
 	}
 }
@@ -689,6 +728,40 @@ func (s *Session) reconnectAttempt(gen *generation) {
 	}
 	s.Request(s.closed.Load(), s.reconnecting.Load())
 }
+
+// linkLost is every road out of an attempt the engine takes on its own. The
+// rejoin is asked for as before; a VK_TEAMS session first reports the link
+// lost, once per attempt, so a server's /stats stops reading up while the
+// rebuild - hangup, a new guest, a fresh join - runs. The rebuild's end is
+// reported as before, through the reconnect callback.
+//
+// ai-generated: the whole function (the VK_TEAMS stall).
+func (s *Session) linkLost(gen *generation, reason string) {
+	if s.closed.Load() || gen.isDone() {
+		return
+	}
+	if s.profile.watchesStall && gen.lost.CompareAndSwap(false, true) {
+		logger.Warnf("vkcalls: link lost (%s) - rejoining as a new guest", reason)
+		if cb := s.lostHandler.Load(); cb != nil {
+			(*cb)(reason)
+		}
+	}
+	s.reconnectAttempt(gen)
+}
+
+// SetLinkLostHandler implements engine.LinkLossSource. Only a VK_TEAMS
+// session calls it; cb runs on the engine's goroutine and must not block.
+//
+// ai-generated: the whole method (the VK_TEAMS stall).
+func (s *Session) SetLinkLostHandler(cb func(reason string)) {
+	if cb == nil {
+		s.lostHandler.Store(nil)
+		return
+	}
+	s.lostHandler.Store(&cb)
+}
+
+var _ engine.LinkLossSource = (*Session)(nil)
 
 func (gen *generation) isDone() bool {
 	select {

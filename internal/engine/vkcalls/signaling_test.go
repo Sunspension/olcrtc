@@ -29,6 +29,9 @@ type fakeSFU struct {
 	mu       sync.Mutex
 	seenPong bool
 	reject   bool
+	// onCommand, when set, hears the name of every command before it is
+	// answered. ai-generated: this field (the stall tests).
+	onCommand func(command string)
 }
 
 func (f *fakeSFU) write(frame any) {
@@ -59,6 +62,9 @@ func (f *fakeSFU) serve() {
 		command, isString := frame["command"].(string)
 		if !isString {
 			continue
+		}
+		if f.onCommand != nil {
+			f.onCommand(command)
 		}
 		reply := map[string]any{"sequence": frame["sequence"], "response": command, "type": "response"}
 		if f.reject {

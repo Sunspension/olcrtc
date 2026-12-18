@@ -184,6 +184,17 @@ type KeyframeRequestSource interface {
 	SetKeyframeRequestHandler(cb func())
 }
 
+// LinkLossSource is implemented by engines that can find their link lost
+// while every state they read still says up, and rebuild it on their own.
+// The handler is called when such a rebuild is asked for, before it runs,
+// from the engine's own goroutine; it must not block. The rebuild's end is
+// the reconnect callback, as for any other rebuild.
+//
+// ai-generated: this interface (the VK_TEAMS stall).
+type LinkLossSource interface {
+	SetLinkLostHandler(cb func(reason string))
+}
+
 // VideoTrackCapable is implemented by engines that can exchange video tracks.
 type VideoTrackCapable interface {
 	AddVideoTrack(track webrtc.TrackLocal) error

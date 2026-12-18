@@ -80,6 +80,10 @@ type clientProfile struct {
 	// profile carries no animoji flag at all.
 	// The maps are frozen wire constants; nothing mutates them.
 	mediaSettings map[string]any
+	// watchesStall has the session judge its own link (stall.go) and report
+	// every lost link up before it rejoins. VK_TEAMS only: VK Calls keeps
+	// its behaviour. ai-generated: this field.
+	watchesStall bool
 }
 
 //nolint:gochecknoglobals // the fixed wire profiles of the two clients
@@ -101,6 +105,7 @@ var (
 			"isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false,
 			"isAudioSharingEnabled": false,
 		},
+		watchesStall: true,
 	}
 )
 

@@ -289,6 +289,17 @@ func (p *streamTransport) Close() error {
 	return nil
 }
 
+// SetLinkLostHandler implements transport.LinkLossReporter: cb goes to the
+// session, which reports only if its engine does.
+//
+// ai-generated: this method (the VK_TEAMS stall).
+func (p *streamTransport) SetLinkLostHandler(cb func(reason string)) bool {
+	reporter, ok := p.stream.(transport.LinkLossReporter)
+	return ok && reporter.SetLinkLostHandler(cb)
+}
+
+var _ transport.LinkLossReporter = (*streamTransport)(nil)
+
 // SetReconnectCallback registers reconnect handling.
 func (p *streamTransport) SetReconnectCallback(cb func()) {
 	p.stream.SetReconnectCallback(cb)

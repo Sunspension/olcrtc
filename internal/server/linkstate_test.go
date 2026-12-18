@@ -45,6 +45,7 @@ type linkStub struct {
 	onEnded    func(string)
 	onRejoined func()
 	onRebuild  func()
+	onLost     func(string)
 	asked      []string
 }
 
@@ -101,6 +102,26 @@ func (l *linkStub) Reconnect(reason string) {
 	l.mu.Lock()
 	l.asked = append(l.asked, reason)
 	l.mu.Unlock()
+}
+
+// SetLinkLostHandler makes the stub a carrier that reports the links it
+// finds lost on its own. ai-generated: this method (the VK_TEAMS stall).
+func (l *linkStub) SetLinkLostHandler(cb func(string)) bool {
+	l.mu.Lock()
+	l.onLost = cb
+	l.mu.Unlock()
+	return true
+}
+
+// lose reports the link lost the way a VK Teams engine does before the
+// rebuild it starts on its own. ai-generated: this method.
+func (l *linkStub) lose(reason string) {
+	l.mu.Lock()
+	cb := l.onLost
+	l.mu.Unlock()
+	if cb != nil {
+		cb(reason)
+	}
 }
 
 // end reports the carrier session as over, the way an engine that has run
@@ -293,5 +314,29 @@ func TestLinkStateStaysDownWhenTheSessionEndsDuringARebuild(t *testing.T) {
 	}
 	if got := rig.srv.LinkState(); got != LinkDown {
 		t.Fatalf("a rebuild that outlived the end reports %q, want %q", got, LinkDown)
+	}
+}
+
+// TestLinkStateIsDownWhileTheCarrierRebuildsALinkItFoundLost covers a
+// rebuild the carrier starts on its own: a VK Teams session in an ICE
+// restart loop. /stats must not read up through it, and the server asks for
+// no second rebuild of its own.
+//
+// ai-generated: this test (the VK_TEAMS stall).
+func TestLinkStateIsDownWhileTheCarrierRebuildsALinkItFoundLost(t *testing.T) {
+	rig := newLinkRig(t, &linkStub{})
+	if rig.err != nil {
+		t.Fatalf("bringUpLink() error = %v", rig.err)
+	}
+	rig.link.lose("ice_restart_loop")
+	if got := rig.srv.LinkState(); got != LinkDown {
+		t.Fatalf("while the carrier rebuilds a lost link /stats reports %q, want %q", got, LinkDown)
+	}
+	if asked := rig.link.requests(); len(asked) != 0 {
+		t.Fatalf("the server asked for a rebuild of its own on top of the carrier's: %v", asked)
+	}
+	rig.link.rejoin()
+	if got := rig.srv.LinkState(); got != LinkUp {
+		t.Fatalf("after the carrier's rebuild /stats reports %q, want %q", got, LinkUp)
 	}
 }
