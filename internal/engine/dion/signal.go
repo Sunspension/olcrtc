@@ -204,6 +204,10 @@ type signal struct {
 	self atomic.Value
 }
 
+// wsReadLimit bounds one signalling frame: a signalling peer
+// cannot make this process buffer more than that in one read.
+const wsReadLimit = 8 << 20
+
 // dialSignal opens the socket with the web client's identity and waits for the
 // connected notice. A nil dialer gets the protected default.
 func dialSignal(ctx context.Context, wssURL string, d *websocket.Dialer) (*signal, error) {
@@ -227,6 +231,7 @@ func dialSignal(ctx context.Context, wssURL string, d *websocket.Dialer) (*signa
 	if err != nil {
 		return nil, fmt.Errorf("dion: signalling dial: %w", err)
 	}
+	conn.SetReadLimit(wsReadLimit)
 	_ = conn.SetReadDeadline(time.Now().Add(connectedWait))
 	var f frame
 	if err := conn.ReadJSON(&f); err != nil {

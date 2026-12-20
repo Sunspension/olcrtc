@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+
+	"github.com/openlibrecommunity/olcrtc/internal/muxconn"
 )
 
 // keyCounters holds one key's cumulative byte totals since srv start.
@@ -110,6 +112,9 @@ type StatsBody struct {
 	Reason string                    `json:"reason,omitempty"`
 	Keys   map[string]StatsDirection `json:"keys"`
 	Total  StatsDirection            `json:"total"`
+	// PairDropped counts records dropped unopened because the group that
+	// receives them had spent its trial opens; absent while zero.
+	PairDropped uint64 `json:"pair_dropped,omitempty"`
 }
 
 // snapshot copies the current counters for serialization.
@@ -137,6 +142,7 @@ func (m *meter) statsHandler(link func() LinkState, reason func() string) http.H
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
 		body := m.snapshot()
 		body.Link = link()
+		body.PairDropped = muxconn.PairDropped()
 		if body.Link != LinkUp {
 			body.Reason = reason()
 		}

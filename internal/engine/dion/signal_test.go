@@ -347,3 +347,25 @@ func TestSocketCloseReturnsWhileSendIsBlocked(t *testing.T) {
 		t.Fatal("blocked send not released by close")
 	}
 }
+
+// A frame past the read limit ends the socket instead of being buffered.
+func TestOversizedFrameClosesTheSocket(t *testing.T) {
+	url := fake(t, func(c *websocket.Conn, _ *http.Request) {
+		notice(c)
+		_ = c.WriteMessage(websocket.TextMessage, make([]byte, wsReadLimit+1))
+		time.Sleep(5 * time.Second)
+	})
+	s, err := dialSignal(context.Background(), url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.close() }()
+	select {
+	case ev := <-s.events():
+		if _, ok := ev.(closed); !ok {
+			t.Fatalf("%T", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("an oversized frame did not end the socket")
+	}
+}

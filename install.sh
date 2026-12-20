@@ -5,29 +5,16 @@
 
 set -e
 
-# curl | bash feeds the script to bash over stdin, so bash is still reading
-# the rest of these lines from fd 0 while it executes earlier ones. Just
-# redirecting fd 0 to /dev/tty here would cut bash off from its own source
-# mid-script. Instead, when stdin is not a terminal, fetch a real copy of
-# the script to a file and re-exec that file with stdin pointed at the
-# terminal, so every `read -p` below works normally.
-if [ ! -t 0 ]; then
-    if [ ! -r /dev/tty ]; then
-        echo "[X] No interactive terminal available (stdin is not a tty and /dev/tty is unreadable)." >&2
-        exit 1
-    fi
-    tmp=$(mktemp -t olcrtc-install.XXXXXX)
-    curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/proofkit/install.sh -o "$tmp"
-    chmod +x "$tmp"
-    exec bash "$tmp" "$@" < /dev/tty
-fi
+# Everything this script writes (work dir, config, key file) is private to the
+# installing user.
+umask 077
 
-echo "t.me/openlibrecommunity"
-
-RUN_ID=$(tr -dc 'a-z0-9' </dev/urandom | head -c 8)
-IMAGE_NAME="docker.io/library/golang:1.26-alpine3.22"
-REPO_URL="https://github.com/ghostlane-project/olcrtc.git"
-BRANCH="proofkit"
+# The release this script builds. A tag of this repository, never a branch tip.
+# The default names the release this script belongs to (the tag cut from the
+# commit that holds it), so a copy fetched or cloned at a release builds that
+# same release. Override with OLCRTC_REF=<tag-or-branch> or --branch=<ref>.
+OLCRTC_REF="${OLCRTC_REF:-v0.19.0}"
+BRANCH="$OLCRTC_REF"
 NO_CACHE=0
 
 while [[ $# -gt 0 ]]; do
@@ -46,9 +33,59 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# curl | bash feeds the script to bash over stdin, so bash is still reading
+# the rest of these lines from fd 0 while it executes earlier ones. Just
+# redirecting fd 0 to /dev/tty here would cut bash off from its own source
+# mid-script. Instead, when stdin is not a terminal, fetch a real copy of
+# the script to a file and re-exec that file with stdin pointed at the
+# terminal, so every `read -p` below works normally. The copy comes from the
+# same ref the build uses; if it cannot be fetched the script stops, it never
+# falls back to another ref or branch.
+if [ ! -t 0 ]; then
+    if [ ! -r /dev/tty ]; then
+        echo "[X] No interactive terminal available (stdin is not a tty and /dev/tty is unreadable)." >&2
+        exit 1
+    fi
+    tmp=$(mktemp -t olcrtc-install.XXXXXX)
+    if ! curl -fsSL "https://raw.githubusercontent.com/ghostlane-project/olcrtc/$BRANCH/install.sh" -o "$tmp" || [ ! -s "$tmp" ]; then
+        rm -f "$tmp"
+        echo "[X] Could not fetch install.sh for ref '$BRANCH'. Nothing was installed." >&2
+        exit 1
+    fi
+    chmod +x "$tmp"
+    # Pass the ref on, so the copy builds the ref it was fetched from.
+    exec bash "$tmp" "$@" --branch="$BRANCH" < /dev/tty
+fi
+
+echo "t.me/openlibrecommunity"
+
+RUN_ID=$(tr -dc 'a-z0-9' </dev/urandom | head -c 8)
+IMAGE_NAME="docker.io/library/golang:1.26-alpine3.22"
+REPO_URL="https://github.com/ghostlane-project/olcrtc.git"
+
 echo "=== OlcRTC Install ==="
 echo ""
-echo "[*] Using branch: $BRANCH"
+echo "[*] Using ref: $BRANCH"
+
+# A re-run never silently installs an older release over a newer one: the ref
+# of the last successful install is kept, and an older tag is refused unless
+# OLCRTC_ALLOW_DOWNGRADE=1 is set.
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/olcrtc"
+STATE_FILE="$STATE_DIR/installed-ref"
+if [ -r "$STATE_FILE" ]; then
+    INSTALLED_REF=$(tr -d '[:space:]' < "$STATE_FILE")
+    echo "[*] Installed before: $INSTALLED_REF"
+    case "$INSTALLED_REF$BRANCH" in
+        v[0-9]*.[0-9]*.[0-9]*v[0-9]*.[0-9]*.[0-9]*)
+            NEWEST=$(printf '%s\n%s\n' "$INSTALLED_REF" "$BRANCH" | sort -V | tail -n 1)
+            if [ "$INSTALLED_REF" != "$BRANCH" ] && [ "$NEWEST" = "$INSTALLED_REF" ] && [ "${OLCRTC_ALLOW_DOWNGRADE:-0}" != "1" ]; then
+                echo "[X] $INSTALLED_REF is already installed and $BRANCH is older. Nothing was changed."
+                echo "    Use --branch=$INSTALLED_REF (or a newer tag), or set OLCRTC_ALLOW_DOWNGRADE=1 to go back."
+                exit 1
+            fi
+            ;;
+    esac
+fi
 echo "[*] ProofKit fork: multi-key, per-key stats, UDP relay"
 echo ""
 
@@ -113,12 +150,10 @@ case "$MODE_CHOICE" in
     2)
         MODE="cnc"
         CONTAINER_NAME="olcrtc-client-$RUN_ID"
-        WORK_DIR="/tmp/olcrtc-client-$RUN_ID"
         ;;
     *)
         MODE="srv"
         CONTAINER_NAME="olcrtc-server-$RUN_ID"
-        WORK_DIR="/tmp/olcrtc-deploy-$RUN_ID"
         ;;
 esac
 
@@ -185,7 +220,7 @@ if [ "$PROVIDER" = "jitsi" ]; then
     JITSI_HOSTS=()
     while IFS= read -r host; do
         [ -n "$host" ] && JITSI_HOSTS+=("$host")
-    done < <(curl -fsSL "https://raw.githubusercontent.com/openlibrecommunity/olcrtc/master/docs/jitsi.instances.yaml" 2>/dev/null | sed -n 's/^  - //p')
+    done < <(curl -fsSL "https://raw.githubusercontent.com/ghostlane-project/olcrtc/$BRANCH/docs/jitsi.instances.yaml" 2>/dev/null | sed -n 's/^  - //p')
 
     if [ ${#JITSI_HOSTS[@]} -eq 0 ]; then
         echo "[!] Error pull docs/jitsi.instances.yaml, enter manualy."
@@ -275,7 +310,7 @@ if [ "$MODE" = "srv" ]; then
     else
         echo "[*] Generating new encryption key..."
         KEY=$(openssl rand -hex 32)
-        echo "$KEY" > "$KEY_FILE"
+        ( umask 077; echo "$KEY" > "$KEY_FILE" )
         chmod 600 "$KEY_FILE"
         echo ""
         echo "=========================================="
@@ -430,8 +465,9 @@ fi
 
 echo ""
 echo "[*] Cleaning workspace..."
-rm -rf "$WORK_DIR"
-mkdir -p "$WORK_DIR"
+# A fresh private directory (mode 0700) with an unpredictable name.
+WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/olcrtc-$MODE-XXXXXXXX")
+chmod 700 "$WORK_DIR"
 # ai-generated: resolve workspace symlinks for Podman mounts on macOS.
 WORK_DIR=$(cd "$WORK_DIR" && pwd -P)
 
@@ -476,6 +512,8 @@ if [ ! -f "$WORK_DIR/olcrtc" ]; then
 fi
 
 CONFIG_FILE="$WORK_DIR/config.yaml"
+( umask 077; : > "$CONFIG_FILE" )
+chmod 600 "$CONFIG_FILE"
 cat > "$CONFIG_FILE" <<EOF
 mode: $MODE
 auth:
@@ -568,6 +606,9 @@ podman run -d \
 
 sleep 2
 
+mkdir -p "$STATE_DIR"
+printf '%s\n' "$BRANCH" > "$STATE_FILE"
+
 echo ""
 echo "[+] $MODE started successfully!"
 echo ""
@@ -605,23 +646,15 @@ if [ "$MODE" = "srv" ]; then
     echo "uri: $OLC_URI"
     echo ""
 
-    GR_BIN="$WORK_DIR/gr"
-    OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-    ARCH=$(uname -m)
-    case "$ARCH" in
-        x86_64) ARCH="amd64" ;;
-        aarch64|arm64) ARCH="arm64" ;;
-    esac
-    GR_URL="https://github.com/zarazaex69/gr/releases/latest/download/gr-${OS}-${ARCH}"
-
-    if curl -fsSL "$GR_URL" -o "$GR_BIN" 2>/dev/null; then
-        chmod +x "$GR_BIN"
+    if command -v qrencode &> /dev/null; then
         echo "[*] QR code for your URI (scan with olcbox):"
         echo ""
-        "$GR_BIN" -o -s "$OLC_URI" 2>/dev/null || echo "[!] QR generation failed"
+        # The link is sent on standard input, not on the command line.
+        printf '%s' "$OLC_URI" | qrencode -t ANSIUTF8 2>/dev/null || echo "[!] QR generation failed"
         echo ""
     else
-        echo "[!] Could not download gr ($GR_URL), skipping QR"
+        echo "[*] Install qrencode to also see the link as a QR code."
+        echo ""
     fi
 
     if [ -n "$SOCKS_PROXY_ADDR" ]; then

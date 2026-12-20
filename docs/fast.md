@@ -64,7 +64,7 @@ sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapf
 Either run it straight from GitHub:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/openlibrecommunity/olcrtc/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.19.0/install.sh | bash
 ```
 
 Or clone the repository first, if you want the source next to it:
@@ -88,7 +88,7 @@ The script installs podman if needed, clones the current code, builds the binary
 
 | Flag | What it does |
 |---|---|
-| `--branch=<name>` | Use another repository branch instead of `master` |
+| `--branch=<ref>` | Build another tag or branch instead of the release the script belongs to (`v0.19.0`); the same ref is used for the copy of the script a `curl \| bash` run fetches. `OLCRTC_REF` does the same. If a newer tag is already installed the script stops; `OLCRTC_ALLOW_DOWNGRADE=1` allows going back |
 | `--no-cache` | Purge the Go cache (`~/.cache/olcrtc`) before building - rebuild from scratch |
 
 ```sh
@@ -235,7 +235,7 @@ On your machine (home PC, laptop):
 > Prefer a ready-made Android client? Use [owenewans/owenclave](https://github.com/owenewans/owenclave) ([src.owenewans.org/owenrtc](https://src.owenewans.org/owenrtc)) - it reads the `olcrtc://` URI and subscriptions directly, no binary needed. The steps below run the native `cnc` binary (SOCKS5 only).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/openlibrecommunity/olcrtc/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/v0.19.0/install.sh | bash
 ```
 
 Pick **2) client** when asked for the mode. From a clone, run `./install.sh` instead.

@@ -687,3 +687,28 @@ func TestSignalingErrorsNameNoEndpoint(t *testing.T) {
 		t.Fatalf("withoutURL = %v", wrapped)
 	}
 }
+
+// A frame past the read limit ends the socket instead of being buffered.
+func TestSignalingOversizedFrameClosesTheSocket(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.WriteMessage(websocket.TextMessage, make([]byte, wsReadLimit+1))
+		time.Sleep(5 * time.Second)
+	}))
+	defer server.Close()
+	client, err := dialSignaling(context.Background(), "ws"+server.URL[4:]+"?token=t&userId=42", vkProfile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.close()
+	select {
+	case <-client.Closed():
+	case <-time.After(3 * time.Second):
+		t.Fatal("an oversized signaling frame did not close the socket")
+	}
+}

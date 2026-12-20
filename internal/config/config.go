@@ -110,6 +110,10 @@ type File struct {
 // like data, so it lives on the file rather than on a profile.
 type Stats struct {
 	Listen string `yaml:"listen"` // loopback host:port serving GET /stats; empty disables
+	// AllowNonLoopback lets Listen name an address other hosts can reach. The
+	// endpoint has no authentication; leave it off unless something else
+	// restricts who can connect.
+	AllowNonLoopback bool `yaml:"allow_non_loopback"`
 }
 
 // Profile is a failover entry that overrides top-level runtime fields.
@@ -502,6 +506,7 @@ func Apply(file File) session.Config {
 	cfg.Mode = file.Mode
 	cfg.Amount = file.Gen.Amount
 	cfg.StatsListen = file.Stats.Listen
+	cfg.StatsAllowNonLoopback = file.Stats.AllowNonLoopback
 	cfg.AccessLog = file.AccessLog
 
 	return cfg

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,17 +64,188 @@ var blockedRanges = []netip.Prefix{ //nolint:gochecknoglobals // static lookup t
 	netip.MustParsePrefix("fc00::/7"),        // unique local
 	netip.MustParsePrefix("fe80::/10"),       // link-local
 	netip.MustParsePrefix("ff00::/8"),        // multicast
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64
+	netip.MustParsePrefix("2002::/16"),       // 6to4
+	netip.MustParsePrefix("2001::/32"),       // Teredo
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation
+}
+
+// Prefixes whose last 32 bits are an IPv4 address the exit would reach: the
+// deprecated IPv4-compatible form (::a.b.c.d) and NAT64 (64:ff9b::/96). They
+// are judged as that IPv4 address.
+var (
+	compatibleV4Prefix = netip.MustParsePrefix("::/96")        //nolint:gochecknoglobals // static lookup table, no state
+	nat64Prefix        = netip.MustParsePrefix("64:ff9b::/96") //nolint:gochecknoglobals // static lookup table, no state
+)
+
+// ownAddrRefresh is how often the host's own addresses are read again, so an
+// address added while the server runs is refused too.
+const ownAddrRefresh = time.Minute
+
+// learnOwnAddrs reads the host's own addresses now and again every interval
+// until ctx ends.
+func (s *Server) learnOwnAddrs(ctx context.Context, every time.Duration) {
+	s.refreshOwnAddrs()
+	go func() {
+		ticker := time.NewTicker(every)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.refreshOwnAddrs()
+			}
+		}
+	}()
+}
+
+func (s *Server) refreshOwnAddrs() {
+	if addrs := ownAddrs(); len(addrs) > 0 {
+		s.own.Store(&addrs)
+	}
+}
+
+// ownAddrs lists the unicast addresses of this host's interfaces, so a peer
+// cannot reach the exit's own services through its public address.
+func ownAddrs() []netip.Addr {
+	nets, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	out := make([]netip.Addr, 0, len(nets))
+	for _, n := range nets {
+		var ip net.IP
+		switch v := n.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if addr, ok := netip.AddrFromSlice(ip); ok && !addr.IsUnspecified() {
+			out = append(out, addr.Unmap().WithZone(""))
+		}
+	}
+	return out
+}
+
+// isOwnAddr reports whether addr is one of this host's own addresses.
+func (s *Server) isOwnAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	list := s.own.Load()
+	if list == nil {
+		return false
+	}
+	for _, own := range *list {
+		if own == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// isLocalName reports names that can only mean this host or its own network:
+// an upstream proxy on the same host would resolve them locally.
+func isLocalName(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".internal", ".localdomain", ".home.arpa"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// looseIPv4 parses the address forms a C resolver (inet_aton) accepts for a
+// name: one to four parts, decimal, octal (leading 0) or hex (0x), the last
+// part filling the remaining bytes, and a trailing dot. ok is false when the
+// name is not made of such parts at all; valid is false when it is but does
+// not parse as an address.
+func looseIPv4(host string) (netip.Addr, bool, bool) {
+	host = strings.TrimRight(host, ".")
+	parts := strings.Split(host, ".")
+	if host == "" || len(parts) > 4 {
+		return netip.Addr{}, false, false
+	}
+	nums := make([]uint64, len(parts))
+	for i, part := range parts {
+		if part == "" || part[0] < '0' || part[0] > '9' {
+			return netip.Addr{}, false, false
+		}
+		n, err := strconv.ParseUint(part, 0, 32)
+		if err != nil {
+			if strings.Trim(part, "0123456789xXabcdefABCDEF") == "" {
+				return netip.Addr{}, true, false
+			}
+			return netip.Addr{}, false, false
+		}
+		nums[i] = n
+	}
+	var value uint64
+	for i, n := range nums[:len(nums)-1] {
+		if n > 255 {
+			return netip.Addr{}, true, false
+		}
+		value |= n << (8 * (3 - uint(i)))
+	}
+	last := nums[len(nums)-1]
+	if last >= 1<<(8*(5-uint(len(nums)))) {
+		return netip.Addr{}, true, false
+	}
+	value |= last
+	var raw [4]byte
+	binary.BigEndian.PutUint32(raw[:], uint32(value)) //nolint:gosec // value is below 2^32 by the checks above
+	return netip.AddrFrom4(raw), true, true
+}
+
+// judgeProxyName decides whether a name may be handed to an upstream proxy.
+// The proxy resolves it under its own policy (Tor, WARP), so only what can
+// be known here is judged: names that can only mean this host, names written
+// as an address in a form a resolver reads as one (127.1, 0177.0.0.1,
+// 0x7f.1, a trailing dot), and names the exit's own resolver answers with an
+// address the policy refuses. A name the exit cannot resolve is passed on.
+func (s *Server) judgeProxyName(ctx context.Context, host string) error {
+	if s.unsafeAllowPrivateTargets {
+		return nil
+	}
+	if isLocalName(host) {
+		return errBlockedTarget
+	}
+	if addr, ok, valid := looseIPv4(host); ok {
+		if !valid || blockedAddr(addr) || s.isOwnAddr(addr) {
+			return errBlockedTarget
+		}
+		return nil
+	}
+	ips, err := s.lookup().LookupIP(ctx, "ip", strings.TrimRight(host, "."))
+	if err != nil {
+		return nil //nolint:nilerr // the proxy may know names the exit cannot resolve
+	}
+	for _, ip := range ips {
+		if addr, ok := netip.AddrFromSlice(ip); ok && (blockedAddr(addr) || s.isOwnAddr(addr)) {
+			return errBlockedTarget
+		}
+	}
+	return nil
 }
 
 // blockedAddr reports whether an exit refuses addr as a peer's target. An
-// IPv4-mapped IPv6 address is judged as the IPv4 address it reaches, and a
-// zoned one, which can only name a link of this host, is refused.
+// IPv4-mapped or IPv4-compatible IPv6 address is judged as the IPv4 address
+// it reaches, and a zoned one, which can only name a link of this host, is
+// refused.
 //
 // ai-generated: the whole function (egress hardening).
 func blockedAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if !addr.IsValid() || addr.Zone() != "" {
 		return true
+	}
+	if addr.Is6() && (compatibleV4Prefix.Contains(addr) || nat64Prefix.Contains(addr)) {
+		raw := addr.As16()
+		return blockedAddr(netip.AddrFrom4([4]byte{raw[12], raw[13], raw[14], raw[15]}))
 	}
 	for _, prefix := range blockedRanges {
 		if prefix.Contains(addr) {
@@ -116,7 +289,7 @@ func (s *Server) targetAddrs(ctx context.Context, network, host string) ([]netip
 // ai-generated: the whole function (egress hardening).
 func (s *Server) allowTargets(addrs []netip.Addr) ([]netip.Addr, error) {
 	for i, addr := range addrs {
-		if !s.unsafeAllowPrivateTargets && blockedAddr(addr) {
+		if !s.unsafeAllowPrivateTargets && (blockedAddr(addr) || s.isOwnAddr(addr)) {
 			return nil, errBlockedTarget
 		}
 		addrs[i] = addr.Unmap()
@@ -235,12 +408,14 @@ func (s *Server) dial(ctx context.Context, request ConnectRequest) (net.Conn, er
 		return s.dialDirect(ctx, request)
 	}
 	// Behind an upstream proxy a name goes out as it is, for the proxy to
-	// resolve under its own policy (Tor, WARP), as on the UDP path: only a
-	// literal can be judged here. ai-generated: this check (egress hardening).
+	// resolve under its own policy (Tor, WARP), as on the UDP path, once
+	// judgeProxyName has looked at it; a literal is judged here. ai-generated: this check (egress hardening).
 	if isLiteral(request.Addr) {
 		if _, err := s.targetAddrs(ctx, "ip", request.Addr); err != nil {
 			return nil, err
 		}
+	} else if err := s.judgeProxyName(ctx, request.Addr); err != nil {
+		return nil, err
 	}
 	dialer := protect.NewDialer(s.resolver)
 	proxyAddr := net.JoinHostPort(s.socksProxyAddr, strconv.Itoa(s.socksProxyPort))

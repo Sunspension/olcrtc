@@ -248,18 +248,23 @@ func TestResolveUDPTargetBlocksSpecialTargets(t *testing.T) {
 	}
 }
 
-// A name that resolves to a blocked address is refused as the literal is;
-// behind a proxy it is never resolved here. ai-generated (egress hardening).
+// A name that resolves to a blocked address is refused as the literal is, with
+// or without a proxy; a name that resolves to a public address is passed to
+// the proxy as it is. ai-generated (egress hardening).
 func TestResolveUDPTargetBlocksNamesResolvingInside(t *testing.T) {
-	stub := &stubLookup{answers: map[string][]net.IP{"inside.test": {net.IPv4(127, 0, 0, 1)}}}
+	stub := &stubLookup{answers: map[string][]net.IP{
+		"inside.test": {net.IPv4(127, 0, 0, 1)},
+		"public.test": {net.ParseIP(testPublicIP)},
+	}}
 	s := &Server{resolver: stub}
-	if _, err := s.resolveUDPTarget(udpwire.Endpoint{Host: "inside.test", Port: 53}, false); !errors.Is(err, errBlockedTarget) {
-		t.Fatalf("resolveUDPTarget(inside.test) error = %v, want %v", err, errBlockedTarget)
+	for _, viaProxy := range []bool{false, true} {
+		if _, err := s.resolveUDPTarget(udpwire.Endpoint{Host: "inside.test", Port: 53}, viaProxy); !errors.Is(err, errBlockedTarget) {
+			t.Fatalf("resolveUDPTarget(inside.test, proxy=%v) error = %v, want %v", viaProxy, err, errBlockedTarget)
+		}
 	}
-	target, err := s.resolveUDPTarget(udpwire.Endpoint{Host: "inside.test", Port: 53}, true)
-	if err != nil || target.endpoint.Host != "inside.test" || stub.calls() != 1 {
-		t.Fatalf("via proxy: target = %+v, err = %v, lookups = %d; want the name passed on, unresolved",
-			target, err, stub.calls())
+	target, err := s.resolveUDPTarget(udpwire.Endpoint{Host: "public.test", Port: 53}, true)
+	if err != nil || target.endpoint.Host != "public.test" {
+		t.Fatalf("via proxy: target = %+v, err = %v; want the name passed on", target, err)
 	}
 }
 

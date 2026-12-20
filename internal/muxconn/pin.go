@@ -18,8 +18,10 @@
 package muxconn
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/openlibrecommunity/olcrtc/internal/crypto"
 )
@@ -69,6 +71,64 @@ type PinGroup struct {
 	pinned  atomic.Pointer[crypto.RingEntry]
 	pinOnce sync.Once
 	pinCh   chan struct{}
+
+	// bucketMu guards the trial-open bucket below.
+	bucketMu     sync.Mutex
+	bucketTokens float64
+	bucketAt     time.Time
+	// now is the clock of that bucket; nil means time.Now (tests set it).
+	now func() time.Time
+}
+
+// maxPairOpensPerSecond is the rate, and the capacity, of a group's bucket of
+// trial opens for records that match no ring key. It is far above what a
+// peer's own first records need (one open per ring key).
+//
+// A group that has not pinned yet spends one token per ring key tried on a
+// record that matches none, and refills continuously, so a record is admitted
+// whenever the bucket holds a token and pairing resumes as soon as the load
+// eases. Records arriving while it is empty are dropped without being opened
+// and counted (PairDropped). A group shared by several senders (a single-link
+// session before its first pin) still shares one bucket, so a sender that
+// keeps it empty can slow the others' first records; they are retried.
+const maxPairOpensPerSecond = 8192
+
+//nolint:gochecknoglobals // process-wide counter, read by the stats endpoint
+var pairDropped atomic.Uint64
+
+// PairDropped is how many records were dropped unopened because their group's
+// bucket of trial opens was empty, since the process started.
+func PairDropped() uint64 { return pairDropped.Load() }
+
+// pairBudget says whether this group may spend a trial against the ring now,
+// and counts the record when it may not.
+func (g *PinGroup) pairBudget() bool {
+	now := time.Now
+	if g.now != nil {
+		now = g.now
+	}
+	t := now()
+	g.bucketMu.Lock()
+	defer g.bucketMu.Unlock()
+	if g.bucketAt.IsZero() {
+		g.bucketTokens = maxPairOpensPerSecond
+	} else if dt := t.Sub(g.bucketAt).Seconds(); dt > 0 {
+		g.bucketTokens = min(maxPairOpensPerSecond, g.bucketTokens+dt*maxPairOpensPerSecond)
+	}
+	g.bucketAt = t
+	if g.bucketTokens > 0 {
+		return true
+	}
+	pairDropped.Add(1)
+	return false
+}
+
+// noteFailure takes the opens a record that matched no key cost out of the
+// bucket; the balance may go below zero, by at most one capacity.
+func (g *PinGroup) noteFailure(opens int) {
+	g.bucketMu.Lock()
+	g.bucketTokens = max(-maxPairOpensPerSecond, g.bucketTokens-float64(opens))
+	g.bucketMu.Unlock()
 }
 
 // NewPinGroup builds an unpinned group over a ring that never changes. The
@@ -103,8 +163,14 @@ func PrePinned(keys *crypto.KeySet, keyID string) *PinGroup {
 func (g *PinGroup) pair(dst, record, aad []byte) ([]byte, error) {
 	g.src.mu.RLock()
 	defer g.src.mu.RUnlock()
+	if !g.pairBudget() {
+		return nil, crypto.ErrNoRingMatch
+	}
 	pt, matched, err := g.src.ring.TryOpen(dst, record, aad)
 	if err != nil {
+		if errors.Is(err, crypto.ErrNoRingMatch) {
+			g.noteFailure(len(g.src.ring.Entries()))
+		}
 		return nil, err //nolint:wrapcheck // the caller sorts the crypto errors by what they are
 	}
 	g.pin(matched)

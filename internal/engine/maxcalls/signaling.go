@@ -118,6 +118,10 @@ type signaling struct {
 	seq  int
 }
 
+// wsReadLimit bounds one signalling frame: a signalling peer
+// cannot make this process buffer more than that in one read.
+const wsReadLimit = 8 << 20
+
 // dialSignaling opens the socket of a join endpoint.
 func dialSignaling(ctx context.Context, endpoint string, resolver protect.Lookup) (*signaling, error) {
 	dialer := protect.NewWebSocketDialer(dialWait, resolver)
@@ -131,6 +135,7 @@ func dialSignaling(ctx context.Context, endpoint string, resolver protect.Lookup
 	if err != nil {
 		return nil, fmt.Errorf("max: signaling dial: %w", err)
 	}
+	conn.SetReadLimit(wsReadLimit)
 	return &signaling{conn: conn}, nil
 }
 
