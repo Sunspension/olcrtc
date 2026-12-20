@@ -3,10 +3,10 @@ name: Build olcRTC server (linux/amd64)
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'olcRTC tag to build'
+      ref:
+        description: 'latest = latest release tag; latest-branch = upstream default branch; or explicit tag/branch/commit'
         required: true
-        default: 'v0.18.0'
+        default: 'latest'
 
 permissions:
   contents: read
@@ -15,10 +15,31 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
+      - name: Resolve upstream ref
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          IN="${{ inputs.ref }}"
+          if [ "$IN" = "latest" ]; then
+            REF=$(gh api repos/ghostlane-project/olcrtc/releases/latest --jq .tag_name)
+            echo "Resolved latest release tag: $REF"
+          elif [ "$IN" = "latest-branch" ]; then
+            REF=$(gh api repos/ghostlane-project/olcrtc --jq .default_branch)
+            echo "Resolved latest upstream branch: $REF"
+          else
+            REF="$IN"
+            echo "Using explicit ref: $REF"
+          fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "slug=$(echo "$REF" | tr '/:' '--')" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout upstream sources
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          repository: ghostlane-project/olcrtc
+          ref: ${{ steps.resolve.outputs.ref }}
           fetch-depth: 0
 
       - name: Setup Go
@@ -42,7 +63,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: olcrtc-linux-amd64-${{ inputs.tag }}
+          name: olcrtc-linux-amd64-${{ steps.resolve.outputs.slug }}
           path: |
             build/olcrtc-linux-amd64
             build/olcrtc-linux-amd64.sha256
