@@ -187,13 +187,13 @@ func TestPairStopsTryingAfterTheFailureBudget(t *testing.T) {
 	group.now = func() time.Time { return now }
 	stranger := keysFor(t, pskZ, cryptopkg.Client)
 	aad := []byte(dataRecordAAD)
-	for i := 0; i < maxPairOpensPerSecond/2; i++ {
+	for i := range maxPairOpensPerSecond / 2 {
 		if _, err := group.pair(nil, sealedBy(t, stranger, "junk"), aad); !errors.Is(err, cryptopkg.ErrNoRingMatch) {
 			t.Fatalf("junk %d: %v", i, err)
 		}
 	}
-	real := sealedBy(t, keysFor(t, pskB, cryptopkg.Client), "hello")
-	if _, err := group.pair(nil, real, aad); !errors.Is(err, cryptopkg.ErrNoRingMatch) || group.Pinned() != nil {
+	genuine := sealedBy(t, keysFor(t, pskB, cryptopkg.Client), "hello")
+	if _, err := group.pair(nil, genuine, aad); !errors.Is(err, cryptopkg.ErrNoRingMatch) || group.Pinned() != nil {
 		t.Fatalf("a record past the budget was opened: err = %v, pinned = %v", err, group.Pinned() != nil)
 	}
 	now = now.Add(time.Second)

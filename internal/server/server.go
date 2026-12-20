@@ -263,7 +263,7 @@ func Run(ctx context.Context, cfg Config) error {
 
 // ErrStatsNotLoopback is a stats.listen address that other hosts can reach,
 // given without stats.allow_non_loopback.
-var ErrStatsNotLoopback = errors.New("stats.listen is not a loopback address (set stats.allow_non_loopback to allow it)")
+var ErrStatsNotLoopback = errors.New("stats.listen is not a loopback address (see stats.allow_non_loopback)")
 
 // checkStatsListen refuses a non-loopback /stats address unless allowed.
 func checkStatsListen(addr string, allow bool) error {

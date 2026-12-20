@@ -101,10 +101,11 @@ func runServer(
 	}
 	err = server.Run(ctx, server.Config{
 		Transport: cfg.Transport, Provider: cfg.Provider, RoomURL: roomURL, ChannelID: cfg.ChannelID,
-		KeyHex: cfg.KeyHex, Keys: keys, Reload: cfg.KeyReload, StatsListen: cfg.StatsListen, StatsAllowNonLoopback: cfg.StatsAllowNonLoopback,
+		KeyHex: cfg.KeyHex, Keys: keys, Reload: cfg.KeyReload, StatsListen: cfg.StatsListen,
 		AccessLog:   cfg.AccessLog, // ai-generated (access_log)
 		UDPDisabled: cfg.UDPDisabled, UDPMaxFlows: cfg.UDPMaxFlows,
-		DNSServer: cfg.DNSServer, DTLSProfile: engine.DTLSProfile(cfg.DTLSProfile), Resolver: cfg.Resolver,
+		DNSServer: cfg.DNSServer, StatsAllowNonLoopback: cfg.StatsAllowNonLoopback,
+		DTLSProfile: engine.DTLSProfile(cfg.DTLSProfile), Resolver: cfg.Resolver,
 		ICELocalIP:     iceLocalIP(cfg), // ai-generated (net.ice_local_ip)
 		SOCKSProxyAddr: cfg.SOCKSProxyAddr, SOCKSProxyPort: cfg.SOCKSProxyPort,
 		SOCKSProxyUser: cfg.SOCKSProxyUser, SOCKSProxyPass: cfg.SOCKSProxyPass,

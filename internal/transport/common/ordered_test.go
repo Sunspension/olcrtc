@@ -215,8 +215,8 @@ func TestOrderedReplacedFragmentsReleaseTheirBytes(t *testing.T) {
 			t.Fatalf("replacement %d was refused: the bound filled up on replaced bytes", i)
 		}
 	}
-	real := streamFrames(7, 1, 3, []byte("a real message"), 1000)
-	if acks, _ := pushAll(o, real); acks == 0 {
+	genuine := streamFrames(7, 1, 3, []byte("a real message"), 1000)
+	if acks, _ := pushAll(o, genuine); acks == 0 {
 		t.Fatal("a real fragment was refused after the forged replacements")
 	}
 }
