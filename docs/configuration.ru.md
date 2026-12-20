@@ -47,7 +47,7 @@ olcrtc /etc/olcrtc/client.yaml
 - [`client.wbstream.vp8channel.yaml`](./examples/client/client.wbstream.vp8channel.yaml) - wbstream + vp8channel cnc
 - [`server.vkteams.videochannel.yaml`](./examples/server.vkteams.videochannel.yaml) - vkteams + videochannel srv
 - [`client.vkteams.videochannel.yaml`](./examples/client.vkteams.videochannel.yaml) - vkteams + videochannel cnc
-- [`server.vkteams.vp8channel.yaml`](./examples/server.vkteams.vp8channel.yaml) - vkteams + vp8channel srv (полоса, которую обслуживает сеть ProofKit)
+- [`server.vkteams.vp8channel.yaml`](./examples/server.vkteams.vp8channel.yaml) - vkteams + vp8channel srv (полоса, которую запускают серверы)
 - [`client.vkteams.vp8channel.yaml`](./examples/client.vkteams.vp8channel.yaml) - vkteams + vp8channel cnc
 - [`failover.yaml`](./examples/failover.yaml) - failover
 
@@ -91,7 +91,7 @@ olcrtc /etc/olcrtc/client.yaml
 | `failover.max_cycles` | сколько полных проходов по профилям сделать; `0` = бесконечно |
 | `data` | опционально: каталог с файлами `names`/`surnames`, переопределяющими встроенные словари имён. Путь резолвится относительно YAML-файла |
 | `debug` | подробное логирование |
-| `stats.listen` | loopback-адрес, на котором `GET /stats` отдаёт байты по каждому ключу, например `127.0.0.1:9464`; пустое значение выключает. Там же `link` (`connecting`, `up`, `down`) и, пока связь не `up`, `reason`: код, которым сервис отказал во входе (у `vkteams`: `link_unknown`, `guests_refused`, `vk_error`); у сетевой ошибки кода нет. Связь `vkteams`, которую движок сам счёл потерянной (петля ICE-рестартов, молчащий SFU, упавшее peer-соединение, закрытый сокет), читается `down` с этого момента и до конца перезахода |
+| `stats.listen` | loopback-адрес, на котором `GET /stats` отдаёт байты по каждому ключу, например `127.0.0.1:9464`; пустое значение выключает. Адрес не из loopback отклоняется при старте, если не задано `stats.allow_non_loopback: true` (у эндпоинта нет аутентификации). Там же `link` (`connecting`, `up`, `down`) и, пока связь не `up`, `reason`: код, которым сервис отказал во входе (у `vkteams`: `link_unknown`, `guests_refused`, `vk_error`); у сетевой ошибки кода нет. Связь `vkteams`, которую движок сам счёл потерянной (петля ICE-рестартов, молчащий SFU, упавшее peer-соединение, закрытый сокет), читается `down` с этого момента и до конца перезахода |
 | `access_log` | только сервер: FIFO, в которую сервер пишет строку доступа на каждый открытый стрим и на каждый новый UDP-адресат сессии (см. [Строки доступа](#строки-доступа)). Путь резолвится относительно YAML-файла; пустое значение, по умолчанию, ничего не пишет |
 
 `crypto.key_file` читается относительно YAML-файла. Нельзя одновременно задавать `crypto.key` и `crypto.key_file`.

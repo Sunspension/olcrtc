@@ -5,6 +5,14 @@
 
 set -e
 
+# Everything this script writes (work dir, config, key file) is private to the
+# installing user.
+umask 077
+
+# The release this script builds. A tag of this repository, never a branch tip.
+# Override with OLCRTC_REF=<tag-or-branch> (or --branch=<ref>) when you mean to.
+OLCRTC_REF="${OLCRTC_REF:-v0.18.0}"
+
 # curl | bash feeds the script to bash over stdin, so bash is still reading
 # the rest of these lines from fd 0 while it executes earlier ones. Just
 # redirecting fd 0 to /dev/tty here would cut bash off from its own source
@@ -17,7 +25,7 @@ if [ ! -t 0 ]; then
         exit 1
     fi
     tmp=$(mktemp -t olcrtc-install.XXXXXX)
-    curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/proofkit/install.sh -o "$tmp"
+    curl -fsSL "https://raw.githubusercontent.com/ghostlane-project/olcrtc/$OLCRTC_REF/install.sh" -o "$tmp"
     chmod +x "$tmp"
     exec bash "$tmp" "$@" < /dev/tty
 fi
@@ -27,7 +35,7 @@ echo "t.me/openlibrecommunity"
 RUN_ID=$(tr -dc 'a-z0-9' </dev/urandom | head -c 8)
 IMAGE_NAME="docker.io/library/golang:1.26-alpine3.22"
 REPO_URL="https://github.com/ghostlane-project/olcrtc.git"
-BRANCH="proofkit"
+BRANCH="$OLCRTC_REF"
 NO_CACHE=0
 
 while [[ $# -gt 0 ]]; do
@@ -48,7 +56,7 @@ done
 
 echo "=== OlcRTC Install ==="
 echo ""
-echo "[*] Using branch: $BRANCH"
+echo "[*] Using ref: $BRANCH"
 echo "[*] ProofKit fork: multi-key, per-key stats, UDP relay"
 echo ""
 
@@ -113,12 +121,10 @@ case "$MODE_CHOICE" in
     2)
         MODE="cnc"
         CONTAINER_NAME="olcrtc-client-$RUN_ID"
-        WORK_DIR="/tmp/olcrtc-client-$RUN_ID"
         ;;
     *)
         MODE="srv"
         CONTAINER_NAME="olcrtc-server-$RUN_ID"
-        WORK_DIR="/tmp/olcrtc-deploy-$RUN_ID"
         ;;
 esac
 
@@ -185,7 +191,7 @@ if [ "$PROVIDER" = "jitsi" ]; then
     JITSI_HOSTS=()
     while IFS= read -r host; do
         [ -n "$host" ] && JITSI_HOSTS+=("$host")
-    done < <(curl -fsSL "https://raw.githubusercontent.com/openlibrecommunity/olcrtc/master/docs/jitsi.instances.yaml" 2>/dev/null | sed -n 's/^  - //p')
+    done < <(curl -fsSL "https://raw.githubusercontent.com/ghostlane-project/olcrtc/$BRANCH/docs/jitsi.instances.yaml" 2>/dev/null | sed -n 's/^  - //p')
 
     if [ ${#JITSI_HOSTS[@]} -eq 0 ]; then
         echo "[!] Error pull docs/jitsi.instances.yaml, enter manualy."
@@ -275,7 +281,7 @@ if [ "$MODE" = "srv" ]; then
     else
         echo "[*] Generating new encryption key..."
         KEY=$(openssl rand -hex 32)
-        echo "$KEY" > "$KEY_FILE"
+        ( umask 077; echo "$KEY" > "$KEY_FILE" )
         chmod 600 "$KEY_FILE"
         echo ""
         echo "=========================================="
@@ -430,8 +436,9 @@ fi
 
 echo ""
 echo "[*] Cleaning workspace..."
-rm -rf "$WORK_DIR"
-mkdir -p "$WORK_DIR"
+# A fresh private directory (mode 0700) with an unpredictable name.
+WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/olcrtc-$MODE-XXXXXXXX")
+chmod 700 "$WORK_DIR"
 # ai-generated: resolve workspace symlinks for Podman mounts on macOS.
 WORK_DIR=$(cd "$WORK_DIR" && pwd -P)
 
@@ -476,6 +483,8 @@ if [ ! -f "$WORK_DIR/olcrtc" ]; then
 fi
 
 CONFIG_FILE="$WORK_DIR/config.yaml"
+( umask 077; : > "$CONFIG_FILE" )
+chmod 600 "$CONFIG_FILE"
 cat > "$CONFIG_FILE" <<EOF
 mode: $MODE
 auth:
@@ -605,23 +614,15 @@ if [ "$MODE" = "srv" ]; then
     echo "uri: $OLC_URI"
     echo ""
 
-    GR_BIN="$WORK_DIR/gr"
-    OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-    ARCH=$(uname -m)
-    case "$ARCH" in
-        x86_64) ARCH="amd64" ;;
-        aarch64|arm64) ARCH="arm64" ;;
-    esac
-    GR_URL="https://github.com/zarazaex69/gr/releases/latest/download/gr-${OS}-${ARCH}"
-
-    if curl -fsSL "$GR_URL" -o "$GR_BIN" 2>/dev/null; then
-        chmod +x "$GR_BIN"
+    if command -v qrencode &> /dev/null; then
         echo "[*] QR code for your URI (scan with olcbox):"
         echo ""
-        "$GR_BIN" -o -s "$OLC_URI" 2>/dev/null || echo "[!] QR generation failed"
+        # The link is sent on standard input, not on the command line.
+        printf '%s' "$OLC_URI" | qrencode -t ANSIUTF8 2>/dev/null || echo "[!] QR generation failed"
         echo ""
     else
-        echo "[!] Could not download gr ($GR_URL), skipping QR"
+        echo "[*] Install qrencode to also see the link as a QR code."
+        echo ""
     fi
 
     if [ -n "$SOCKS_PROXY_ADDR" ]; then

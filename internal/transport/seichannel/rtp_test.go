@@ -162,3 +162,32 @@ func TestAccessUnitGroupsSmallPayloadsIntoOnePacket(t *testing.T) {
 		t.Fatalf("read %d payloads back, want 20", len(got))
 	}
 }
+
+// A fragmented NAL that never ends is dropped at the cap instead of growing
+// the buffer, and its end packet yields nothing.
+func TestPacketReaderCapsAFragmentedNAL(t *testing.T) {
+	var (
+		reader packetReader
+		out    [][]byte
+		seq    uint16 = 100
+	)
+	chunk := bytes.Repeat([]byte{7}, 1200)
+	fragment := func(header byte) *rtp.Packet {
+		seq++
+		return &rtp.Packet{
+			Header:  rtp.Header{SequenceNumber: seq},
+			Payload: append([]byte{0x7c, header}, chunk...),
+		}
+	}
+	out = reader.payloads(fragment(fuStartBit|nalTypeSEI), out)
+	for range 2*maxFUSize/len(chunk) + 2 {
+		out = reader.payloads(fragment(nalTypeSEI), out)
+		if len(reader.fu) > maxFUSize {
+			t.Fatalf("fragment buffer holds %d bytes, cap is %d", len(reader.fu), maxFUSize)
+		}
+	}
+	out = reader.payloads(fragment(fuEndBit|nalTypeSEI), out)
+	if len(out) != 0 {
+		t.Fatalf("read %d payloads from an oversized NAL", len(out))
+	}
+}

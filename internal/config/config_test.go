@@ -264,6 +264,16 @@ func TestApplyMapsStatsListen(t *testing.T) {
 	}
 }
 
+func TestApplyMapsStatsAllowNonLoopback(t *testing.T) {
+	if Apply(File{Mode: testModeSrv, Stats: Stats{Listen: "0.0.0.0:9464"}}).StatsAllowNonLoopback {
+		t.Fatal("StatsAllowNonLoopback is on by default")
+	}
+	got := Apply(File{Mode: testModeSrv, Stats: Stats{Listen: "0.0.0.0:9464", AllowNonLoopback: true}})
+	if !got.StatsAllowNonLoopback {
+		t.Fatal("StatsAllowNonLoopback = false, want the stats.allow_non_loopback value")
+	}
+}
+
 func TestLoadCryptoKeysListAndFile(t *testing.T) {
 	dir := t.TempDir()
 	ring := []string{

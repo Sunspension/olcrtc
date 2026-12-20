@@ -359,3 +359,33 @@ func TestNewRefusesCredentialsWithoutAUserID(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNoEndpoint", err)
 	}
 }
+
+// A frame past the read limit fails the read instead of being buffered.
+func TestSignalingOversizedFrameFailsTheRead(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.WriteMessage(websocket.TextMessage, make([]byte, wsReadLimit+1))
+		time.Sleep(5 * time.Second)
+	}))
+	defer srv.Close()
+	sig, err := dialSignaling(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws2?userId=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sig.conn.Close() }()
+	done := make(chan error, 1)
+	go func() { _, err := sig.read(); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("read returned a frame past the limit")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("an oversized frame was not refused")
+	}
+}

@@ -18,6 +18,11 @@ const (
 
 	stapASizeLen = 2
 	fuHeaderLen  = 2
+
+	// maxFUSize caps the NAL unit assembled from fragments: far more than any
+	// SEI payload this transport writes, so a stream that never ends a
+	// fragmented unit cannot grow the buffer without bound.
+	maxFUSize = 1 << 20
 )
 
 // packetReader turns RTP packets into the transport frames their SEI
@@ -98,6 +103,12 @@ func (r *packetReader) appendFUAPayloads(packet *rtp.Packet, out [][]byte) [][]b
 		r.fu = append(r.fu, body[fuHeaderLen:]...)
 		r.fuOK = naluType == nalTypeSEI
 	case r.fuOK && packet.SequenceNumber == r.fuSeq+1:
+		if len(r.fu)+len(body)-fuHeaderLen > maxFUSize {
+			// Over the cap: drop the unit and free what it held.
+			r.fuOK = false
+			r.fu = nil
+			break
+		}
 		r.fu = append(r.fu, body[fuHeaderLen:]...)
 	default:
 		r.fuOK = false

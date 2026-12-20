@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,17 +63,79 @@ var blockedRanges = []netip.Prefix{ //nolint:gochecknoglobals // static lookup t
 	netip.MustParsePrefix("fc00::/7"),        // unique local
 	netip.MustParsePrefix("fe80::/10"),       // link-local
 	netip.MustParsePrefix("ff00::/8"),        // multicast
+	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 (embeds an IPv4 address the exit would reach)
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use NAT64
+	netip.MustParsePrefix("2002::/16"),       // 6to4
+	netip.MustParsePrefix("2001::/32"),       // Teredo
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation
+}
+
+// compatibleV4Prefix is the deprecated IPv4-compatible form (::a.b.c.d).
+var compatibleV4Prefix = netip.MustParsePrefix("::/96") //nolint:gochecknoglobals // static lookup table, no state
+
+// ownAddrs lists the unicast addresses of this host's interfaces, so a peer
+// cannot reach the exit's own services through its public address.
+func ownAddrs() []netip.Addr {
+	nets, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	out := make([]netip.Addr, 0, len(nets))
+	for _, n := range nets {
+		var ip net.IP
+		switch v := n.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if addr, ok := netip.AddrFromSlice(ip); ok && !addr.IsUnspecified() {
+			out = append(out, addr.Unmap().WithZone(""))
+		}
+	}
+	return out
+}
+
+// isOwnAddr reports whether addr is one of this host's own addresses.
+func (s *Server) isOwnAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, own := range s.ownAddrs {
+		if own == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// isLocalName reports names that can only mean this host or its own network:
+// an upstream proxy on the same host would resolve them locally.
+func isLocalName(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".internal", ".localdomain", ".home.arpa"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // blockedAddr reports whether an exit refuses addr as a peer's target. An
-// IPv4-mapped IPv6 address is judged as the IPv4 address it reaches, and a
-// zoned one, which can only name a link of this host, is refused.
+// IPv4-mapped or IPv4-compatible IPv6 address is judged as the IPv4 address
+// it reaches, and a zoned one, which can only name a link of this host, is
+// refused.
 //
 // ai-generated: the whole function (egress hardening).
 func blockedAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if !addr.IsValid() || addr.Zone() != "" {
 		return true
+	}
+	if addr.Is6() && compatibleV4Prefix.Contains(addr) {
+		raw := addr.As16()
+		return blockedAddr(netip.AddrFrom4([4]byte{raw[12], raw[13], raw[14], raw[15]}))
 	}
 	for _, prefix := range blockedRanges {
 		if prefix.Contains(addr) {
@@ -116,7 +179,7 @@ func (s *Server) targetAddrs(ctx context.Context, network, host string) ([]netip
 // ai-generated: the whole function (egress hardening).
 func (s *Server) allowTargets(addrs []netip.Addr) ([]netip.Addr, error) {
 	for i, addr := range addrs {
-		if !s.unsafeAllowPrivateTargets && blockedAddr(addr) {
+		if !s.unsafeAllowPrivateTargets && (blockedAddr(addr) || s.isOwnAddr(addr)) {
 			return nil, errBlockedTarget
 		}
 		addrs[i] = addr.Unmap()
@@ -241,6 +304,10 @@ func (s *Server) dial(ctx context.Context, request ConnectRequest) (net.Conn, er
 		if _, err := s.targetAddrs(ctx, "ip", request.Addr); err != nil {
 			return nil, err
 		}
+	} else if !s.unsafeAllowPrivateTargets && isLocalName(request.Addr) {
+		// A name that can only mean this host is not handed to a proxy that
+		// may run beside it.
+		return nil, errBlockedTarget
 	}
 	dialer := protect.NewDialer(s.resolver)
 	proxyAddr := net.JoinHostPort(s.socksProxyAddr, strconv.Itoa(s.socksProxyPort))

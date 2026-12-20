@@ -1202,3 +1202,22 @@ func newHandshakeServer() *Server {
 		peerStats: make(map[string]peerStat),
 	}
 }
+
+func TestCheckStatsListen(t *testing.T) {
+	for _, ok := range []string{"", "127.0.0.1:9464", "localhost:9464", "[::1]:9464", "127.5.5.5:1"} {
+		if err := checkStatsListen(ok, false); err != nil {
+			t.Errorf("checkStatsListen(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{"0.0.0.0:9464", ":9464", "10.0.0.5:9464", "[::]:9464", "example.org:9464"} {
+		if err := checkStatsListen(bad, false); !errors.Is(err, ErrStatsNotLoopback) {
+			t.Errorf("checkStatsListen(%q) = %v, want ErrStatsNotLoopback", bad, err)
+		}
+		if err := checkStatsListen(bad, true); err != nil {
+			t.Errorf("checkStatsListen(%q, allow) = %v, want nil", bad, err)
+		}
+	}
+	if err := Run(context.Background(), Config{StatsListen: "0.0.0.0:1"}); !errors.Is(err, ErrStatsNotLoopback) {
+		t.Errorf("Run with a public stats address = %v, want ErrStatsNotLoopback", err)
+	}
+}

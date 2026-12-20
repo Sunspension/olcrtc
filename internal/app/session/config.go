@@ -174,6 +174,8 @@ type Config struct {
 	Amount                int
 	// StatsListen is the server's loopback /stats address; empty disables it.
 	StatsListen string
+	// StatsAllowNonLoopback lets StatsListen name a non-loopback address.
+	StatsAllowNonLoopback bool
 	// AccessLog is the FIFO a server writes its access lines to (server.Config);
 	// empty writes none. ai-generated: the field (access_log).
 	AccessLog string

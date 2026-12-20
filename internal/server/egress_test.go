@@ -17,6 +17,7 @@ import (
 
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/tunnelcore"
+	"github.com/openlibrecommunity/olcrtc/internal/udpwire"
 )
 
 // ai-generated: the whole file (egress hardening: the private-target block on
@@ -151,6 +152,9 @@ func TestBlockedAddr(t *testing.T) {
 		"224.0.0.1", "239.255.255.250", "240.0.0.1", "255.255.255.255",
 		"::", "::1", "fe80::1", "fe80::1%eth0", "fc00::1", "fd12:3456::1", "ff02::1",
 		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::ffff:100.64.0.1", "::ffff:0.0.0.0",
+		"64:ff9b::7f00:1", "64:ff9b::808:808", "64:ff9b:1::1", "2002:7f00:1::1", "2002:808:808::1",
+		"2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:db8::1",
+		"::127.0.0.1", "::10.0.0.1", "::169.254.169.254",
 	}
 	for _, text := range blocked {
 		if !blockedAddr(netip.MustParseAddr(text)) {
@@ -469,5 +473,43 @@ func TestDispatchLogsNoDestination(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "connected public-"+testSecretHost+":4321") {
 		t.Fatalf("debug does not name the destination:\n%s", logs.String())
+	}
+}
+
+// The host's own addresses are refused as targets, as a literal and as the
+// answer for a name; other public addresses still pass.
+func TestDialRefusesOwnAddresses(t *testing.T) {
+	own := netip.MustParseAddr(testPublicIP)
+	lookup := &stubLookup{answers: map[string][]net.IP{"self.test": {net.ParseIP(testPublicIP)}}}
+	for _, host := range []string{testPublicIP, "::ffff:" + testPublicIP, "self.test"} {
+		rec := &dialRecorder{}
+		s := &Server{resolver: lookup, dialTarget: rec.dial, ownAddrs: []netip.Addr{own}}
+		_, err := s.dial(context.Background(), ConnectRequest{Addr: host, Port: 22})
+		if !errors.Is(err, errBlockedTarget) {
+			t.Fatalf("dial(%s) error = %v, want %v", host, err, errBlockedTarget)
+		}
+		if got := rec.addresses(); len(got) != 0 {
+			t.Fatalf("dial(%s) reached %v", host, got)
+		}
+	}
+	rec := &dialRecorder{}
+	s := &Server{resolver: lookup, dialTarget: rec.dial, ownAddrs: []netip.Addr{own}}
+	if _, err := s.dial(context.Background(), ConnectRequest{Addr: testPublicIPAlt, Port: 443}); errors.Is(err, errBlockedTarget) {
+		t.Fatalf("dial(%s) refused: %v", testPublicIPAlt, err)
+	}
+}
+
+// Behind an upstream proxy a name that can only mean this host is refused
+// before the proxy sees it; an ordinary name still goes to the proxy.
+func TestDialViaProxyRefusesLocalNames(t *testing.T) {
+	for _, name := range []string{"localhost", "LOCALHOST.", "a.localhost", "db.internal", "printer.local", "intranet"} {
+		s := &Server{resolver: &stubLookup{}, socksProxyAddr: "127.0.0.1", socksProxyPort: 1}
+		_, err := s.dial(context.Background(), ConnectRequest{Addr: name, Port: 80})
+		if !errors.Is(err, errBlockedTarget) {
+			t.Errorf("dial(%s) via proxy error = %v, want %v", name, err, errBlockedTarget)
+		}
+		if _, err := (&Server{}).resolveUDPTarget(udpwire.Endpoint{Host: name, Port: 53}, true); !errors.Is(err, errBlockedTarget) {
+			t.Errorf("udp %s via proxy error = %v, want %v", name, err, errBlockedTarget)
+		}
 	}
 }

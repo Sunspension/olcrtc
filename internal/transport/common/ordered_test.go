@@ -202,3 +202,21 @@ func TestOrderedResetWaitsToBeToldWhereToPickUp(t *testing.T) {
 		t.Fatalf("after Reset delivered %q, want the new floor's message", ready)
 	}
 }
+
+// A fragment that replaces a half-assembled message at the same sequence
+// number (a different CRC) gives back the bytes the old one held: forged
+// replacements cannot fill the byte bound and shut out the real sender.
+func TestOrderedReplacedFragmentsReleaseTheirBytes(t *testing.T) {
+	o := common.NewOrdered(16, 4096)
+	for i := range 12 {
+		forged := bytes.Repeat([]byte{byte(i + 1)}, 2000)
+		first := streamFrames(7, 1, 2, forged, 1000)[0]
+		if ack, _ := o.Push(first); !ack {
+			t.Fatalf("replacement %d was refused: the bound filled up on replaced bytes", i)
+		}
+	}
+	real := streamFrames(7, 1, 3, []byte("a real message"), 1000)
+	if acks, _ := pushAll(o, real); acks == 0 {
+		t.Fatal("a real fragment was refused after the forged replacements")
+	}
+}

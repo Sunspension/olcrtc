@@ -48,16 +48,16 @@ full list.
 
 | Version | Commit | Date | Ships in |
 |---|---|---|---|
-| v0.17.0 | `00189eff` | 2026-12-03 | the servers of the ProofKit network, build `v0.17.0` (a new carrier: Kontur Talk, `ktalk` over `datachannel` on the Jitsi engine, both ends guests; the Jitsi relay window sized per leg; numbered Talk frames, #88) |
-| v0.16.0 | `ae745514` | 2026-12-02 | the servers of the ProofKit network, build `v0.16.0` (a new carrier: DION, `dion` over `vp8channel`; the server and the client join a room as guests, #83, #84) |
-| v0.15.1 | `42dd44d2` | 2026-11-19 | the servers of the ProofKit network, build `v0.15.1` (VK Calls: a signaling socket silent for 30 s is ended and the call rejoined, #80); the Rust client carries the same fix |
-| v0.15.0 | `2d4266af` | 2026-11-09 | the servers of the ProofKit network, build `v0.15.0` (`net.ice_local_ip`: the address ICE gathers on: host candidates and the bases of the UDP reflexive and relay ones; TCP and TLS TURN are dialed by the routing table; the key bounds the number of TURN allocations) |
-| v0.14.0 | `0955ba7f` | 2026-11-04 | the servers of the ProofKit network, build `v0.14.0` |
-| v0.13.0 | `5b1e6172` | 2026-10-29 | the servers of the ProofKit network, build `v0.13.0` |
-| v0.12.1 | `d15b37ec` | 2026-10-23 | the servers of the ProofKit network, build `metering-v12` |
+| v0.17.0 | `00189eff` | 2026-12-03 | a server build, `v0.17.0` (a new carrier: Kontur Talk, `ktalk` over `datachannel` on the Jitsi engine, both ends guests; the Jitsi relay window sized per leg; numbered Talk frames, #88) |
+| v0.16.0 | `ae745514` | 2026-12-02 | a server build, `v0.16.0` (a new carrier: DION, `dion` over `vp8channel`; the server and the client join a room as guests, #83, #84) |
+| v0.15.1 | `42dd44d2` | 2026-11-19 | a server build, `v0.15.1` (VK Calls: a signaling socket silent for 30 s is ended and the call rejoined, #80); the Rust client carries the same fix |
+| v0.15.0 | `2d4266af` | 2026-11-09 | a server build, `v0.15.0` (`net.ice_local_ip`: the address ICE gathers on: host candidates and the bases of the UDP reflexive and relay ones; TCP and TLS TURN are dialed by the routing table; the key bounds the number of TURN allocations) |
+| v0.14.0 | `0955ba7f` | 2026-11-04 | a server build, `v0.14.0` |
+| v0.13.0 | `5b1e6172` | 2026-10-29 | a server build, `v0.13.0` |
+| v0.12.1 | `d15b37ec` | 2026-10-23 | a server build, `metering-v12` |
 | v0.12.0 | `b6cb4c41` | 2026-10-19 | Ghostlane 1.0.467 |
 | v0.11.1 | `bac09891` | 2026-10-12 | Ghostlane 1.0.466 |
-| v0.11.0 | `443c1854` | 2026-10-11 | the servers of the ProofKit network, build `metering-v11` |
+| v0.11.0 | `443c1854` | 2026-10-11 | a server build, `metering-v11` |
 
 Engines before v0.11.0 were never tagged. v0.11.0 takes its minor number from
 the server build it is, so that the eleventh server build and v0.11 name the

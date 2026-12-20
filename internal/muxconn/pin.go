@@ -18,8 +18,10 @@
 package muxconn
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/openlibrecommunity/olcrtc/internal/crypto"
 )
@@ -69,6 +71,42 @@ type PinGroup struct {
 	pinned  atomic.Pointer[crypto.RingEntry]
 	pinOnce sync.Once
 	pinCh   chan struct{}
+
+	// failMu guards failSec and fails: how many trial opens records that
+	// matched no ring key have cost in the current second, so a flood of
+	// junk costs a bounded amount of work a second, not a full ring per
+	// record.
+	failMu  sync.Mutex
+	failSec int64
+	fails   int
+	// now is the clock of that budget; nil means time.Now (tests set it).
+	now func() time.Time
+}
+
+// maxPairOpensPerSecond is how many trial opens a group spends per second on
+// records that match no ring key, before it drops further ones unopened. It
+// is far above what a peer's own first records need (one open per ring key).
+const maxPairOpensPerSecond = 8192
+
+// pairBudget says whether this group may spend a trial against the ring now.
+func (g *PinGroup) pairBudget() bool {
+	now := time.Now
+	if g.now != nil {
+		now = g.now
+	}
+	sec := now().Unix()
+	g.failMu.Lock()
+	defer g.failMu.Unlock()
+	if sec != g.failSec {
+		g.failSec, g.fails = sec, 0
+	}
+	return g.fails < maxPairOpensPerSecond
+}
+
+func (g *PinGroup) noteFailure(opens int) {
+	g.failMu.Lock()
+	g.fails += opens
+	g.failMu.Unlock()
 }
 
 // NewPinGroup builds an unpinned group over a ring that never changes. The
@@ -103,8 +141,14 @@ func PrePinned(keys *crypto.KeySet, keyID string) *PinGroup {
 func (g *PinGroup) pair(dst, record, aad []byte) ([]byte, error) {
 	g.src.mu.RLock()
 	defer g.src.mu.RUnlock()
+	if !g.pairBudget() {
+		return nil, crypto.ErrNoRingMatch
+	}
 	pt, matched, err := g.src.ring.TryOpen(dst, record, aad)
 	if err != nil {
+		if errors.Is(err, crypto.ErrNoRingMatch) {
+			g.noteFailure(len(g.src.ring.Entries()))
+		}
 		return nil, err //nolint:wrapcheck // the caller sorts the crypto errors by what they are
 	}
 	g.pin(matched)

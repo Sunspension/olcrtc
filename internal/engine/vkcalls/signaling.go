@@ -158,6 +158,10 @@ type signalingClient struct {
 	closeOnce     sync.Once
 }
 
+// wsReadLimit bounds one signalling frame: a hostile or compromised service
+// cannot make this process buffer more than that in one read.
+const wsReadLimit = 8 << 20
+
 // dialSignaling opens the signaling socket. The endpoint comes from the auth
 // provider's join response and already carries the token and the identity
 // query; the profile names the client the query speaks for.
@@ -197,6 +201,7 @@ func dialSignalingWithin(
 	if err != nil {
 		return nil, fmt.Errorf("vkcalls: signaling dial: %w", withoutURL(err))
 	}
+	conn.SetReadLimit(wsReadLimit)
 	client := &signalingClient{
 		conn:           conn,
 		self:           selfParticipant(endpoint, p),

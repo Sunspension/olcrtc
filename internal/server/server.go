@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -113,6 +114,9 @@ type Server struct {
 	// fields (egress hardening; the first was UDP-only).
 	unsafeAllowPrivateTargets bool
 	dialTarget                func(ctx context.Context, network, address string) (net.Conn, error)
+	// ownAddrs are this host's interface addresses, learned at start; a peer
+	// may not target them.
+	ownAddrs []netip.Addr
 
 	// UDP relay state (see udp.go). udpPendingFlows counts flows being
 	// dialled so the cap holds while a dial is in flight.
@@ -152,6 +156,9 @@ type Config struct {
 	// StatsListen, when set, serves GET /stats on this loopback address with
 	// per-key byte totals. Empty disables the listener.
 	StatsListen string
+	// StatsAllowNonLoopback lets StatsListen name an address that is not
+	// loopback; without it such an address makes Run fail at start.
+	StatsAllowNonLoopback bool
 	// AccessLog, when set, is the FIFO the server writes an access line to for
 	// every stream it opens and every new UDP destination of a session, in
 	// Xray's form with the key id as the email. Empty writes nothing.
@@ -189,6 +196,9 @@ type Config struct {
 
 // Run starts the server with the given configuration.
 func Run(ctx context.Context, cfg Config) error {
+	if err := checkStatsListen(cfg.StatsListen, cfg.StatsAllowNonLoopback); err != nil {
+		return err
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ring, err := setupRing(cfg)
@@ -224,6 +234,7 @@ func Run(ctx context.Context, cfg Config) error {
 		// has no hook and always keeps the policy.
 		unsafeAllowPrivateTargets: cfg.UnsafeAllowPrivateTargets || testhooks.AllowPrivateTargets(),
 		udpFlows:                  make(map[serverUDPKey]*serverUDPFlow),
+		ownAddrs:                  ownAddrs(),
 	}
 	// ai-generated: the access log, which names a stream's key by the meter's
 	// binding (access_log).
@@ -248,6 +259,28 @@ func Run(ctx context.Context, cfg Config) error {
 	}()
 	s.serve(runCtx)
 	return reloads.failure(nil)
+}
+
+// ErrStatsNotLoopback is a stats.listen address that other hosts can reach,
+// given without stats.allow_non_loopback.
+var ErrStatsNotLoopback = errors.New("stats.listen is not a loopback address (set stats.allow_non_loopback to allow it)")
+
+// checkStatsListen refuses a non-loopback /stats address unless allowed.
+func checkStatsListen(addr string, allow bool) error {
+	if addr == "" || allow {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("stats.listen %q: %w", addr, err)
+	}
+	if host == "localhost" {
+		return nil
+	}
+	if ip, perr := netip.ParseAddr(strings.Trim(host, "[]")); perr == nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("%w: %q", ErrStatsNotLoopback, addr)
 }
 
 // serveStats exposes per-key byte totals on a loopback endpoint an operator's

@@ -177,3 +177,30 @@ func TestPrePinnedPathMatchesTheOldBehaviour(t *testing.T) {
 		t.Fatalf("record = %q, %v", pt, err)
 	}
 }
+
+// Junk that matches no ring key is tried against the ring only up to a
+// budget a second; past it records are dropped unopened until the next
+// second, when a real peer pairs again.
+func TestPairStopsTryingAfterTheFailureBudget(t *testing.T) {
+	group := NewPinGroup(ringOf(t, pskA, pskB))
+	now := time.Unix(1_700_000_000, 0)
+	group.now = func() time.Time { return now }
+	stranger := keysFor(t, pskZ, cryptopkg.Client)
+	aad := []byte(dataRecordAAD)
+	for i := 0; i < maxPairOpensPerSecond/2; i++ {
+		if _, err := group.pair(nil, sealedBy(t, stranger, "junk"), aad); !errors.Is(err, cryptopkg.ErrNoRingMatch) {
+			t.Fatalf("junk %d: %v", i, err)
+		}
+	}
+	real := sealedBy(t, keysFor(t, pskB, cryptopkg.Client), "hello")
+	if _, err := group.pair(nil, real, aad); !errors.Is(err, cryptopkg.ErrNoRingMatch) || group.Pinned() != nil {
+		t.Fatalf("a record past the budget was opened: err = %v, pinned = %v", err, group.Pinned() != nil)
+	}
+	now = now.Add(time.Second)
+	if _, err := group.pair(nil, sealedBy(t, keysFor(t, pskB, cryptopkg.Client), "hello"), aad); err != nil {
+		t.Fatalf("a real peer after the window: %v", err)
+	}
+	if group.KeyID() != keyIDOf(t, pskB) {
+		t.Fatal("the real peer did not pin its key")
+	}
+}

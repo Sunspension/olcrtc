@@ -154,6 +154,9 @@ func (o *Ordered) store(fragment Fragment) [][]byte {
 	msg, ok := o.partial[fragment.Seq]
 	if !ok || msg.CRC != fragment.CRC || msg.TotalLen != fragment.TotalLen ||
 		len(msg.frags) != int(fragment.FragTotal) {
+		// A message that replaces another at this seq gives back the bytes
+		// the old one held, or they stay counted for good.
+		o.drop(fragment.Seq)
 		msg = &InboundMessage{
 			TotalLen: fragment.TotalLen,
 			CRC:      fragment.CRC,
