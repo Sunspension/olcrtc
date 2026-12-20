@@ -1,0 +1,49 @@
+name: Build olcRTC server (linux/amd64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'olcRTC tag to build'
+        required: true
+        default: 'v0.18.0'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          go version
+          go install github.com/magefile/mage@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          mage --version
+          GOMAXPROCS=2 GOFLAGS='-p=2' mage build
+          ./build/olcrtc-linux-amd64 --version
+          sha256sum build/olcrtc-linux-amd64 > build/olcrtc-linux-amd64.sha256
+          cat build/olcrtc-linux-amd64.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: olcrtc-linux-amd64-${{ inputs.tag }}
+          path: |
+            build/olcrtc-linux-amd64
+            build/olcrtc-linux-amd64.sha256
+          retention-days: 14
