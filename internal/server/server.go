@@ -114,9 +114,9 @@ type Server struct {
 	// fields (egress hardening; the first was UDP-only).
 	unsafeAllowPrivateTargets bool
 	dialTarget                func(ctx context.Context, network, address string) (net.Conn, error)
-	// ownAddrs are this host's interface addresses, learned at start; a peer
-	// may not target them.
-	ownAddrs []netip.Addr
+	// own is this host's interface addresses, read at start and refreshed
+	// while the server runs; a peer may not target them.
+	own atomic.Pointer[[]netip.Addr]
 
 	// UDP relay state (see udp.go). udpPendingFlows counts flows being
 	// dialled so the cap holds while a dial is in flight.
@@ -234,10 +234,10 @@ func Run(ctx context.Context, cfg Config) error {
 		// has no hook and always keeps the policy.
 		unsafeAllowPrivateTargets: cfg.UnsafeAllowPrivateTargets || testhooks.AllowPrivateTargets(),
 		udpFlows:                  make(map[serverUDPKey]*serverUDPFlow),
-		ownAddrs:                  ownAddrs(),
 	}
 	// ai-generated: the access log, which names a stream's key by the meter's
 	// binding (access_log).
+	s.learnOwnAddrs(runCtx, ownAddrRefresh)
 	s.access = newAccessLog(cfg.AccessLog, cfg.Provider, s.meter.keyOf)
 	defer func() {
 		s.shutdown()

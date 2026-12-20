@@ -204,19 +204,40 @@ func TestOrderedResetWaitsToBeToldWhereToPickUp(t *testing.T) {
 }
 
 // A fragment that replaces a half-assembled message at the same sequence
-// number (a different CRC) gives back the bytes the old one held: forged
-// replacements cannot fill the byte bound and shut out the real sender.
+// number (a different CRC) gives back the bytes the old one held, so
+// replacements do not fill the byte bound and shut out the sender.
 func TestOrderedReplacedFragmentsReleaseTheirBytes(t *testing.T) {
 	o := common.NewOrdered(16, 4096)
 	for i := range 12 {
-		forged := bytes.Repeat([]byte{byte(i + 1)}, 2000)
-		first := streamFrames(7, 1, 2, forged, 1000)[0]
+		other := bytes.Repeat([]byte{byte(i + 1)}, 2000)
+		first := streamFrames(7, 1, 2, other, 1000)[0]
 		if ack, _ := o.Push(first); !ack {
 			t.Fatalf("replacement %d was refused: the bound filled up on replaced bytes", i)
 		}
 	}
-	genuine := streamFrames(7, 1, 3, []byte("a real message"), 1000)
-	if acks, _ := pushAll(o, genuine); acks == 0 {
-		t.Fatal("a real fragment was refused after the forged replacements")
+	later := streamFrames(7, 1, 3, []byte("a later message"), 1000)
+	if acks, _ := pushAll(o, later); acks == 0 {
+		t.Fatal("a later fragment was refused after the replacements")
+	}
+}
+
+// A complete message that arrives again at a sequence number already held
+// replaces the held one and gives its bytes back, so repeating it does not
+// fill the byte bound; a later message from the sender still gets through.
+func TestOrderedRepeatedHeldSequenceKeepsTheBound(t *testing.T) {
+	o := common.NewOrdered(16, 4096)
+	for i := range 40 {
+		msg := bytes.Repeat([]byte{byte(i + 1)}, 1000)
+		o.Push(streamFrames(7, 1, 2, msg, 1000)[0])
+	}
+	first := []byte("first")
+	later := bytes.Repeat([]byte{9}, 2000)
+	_, ready := pushAll(o, streamFrames(7, 1, 1, first, 1000))
+	if len(ready) < 1 || !bytes.Equal(ready[0], first) {
+		t.Fatalf("the awaited message was not delivered: %q", ready)
+	}
+	acks, _ := pushAll(o, streamFrames(7, 1, 4, later, 2000))
+	if acks == 0 {
+		t.Fatal("a later message was refused after the sequence number was repeated")
 	}
 }

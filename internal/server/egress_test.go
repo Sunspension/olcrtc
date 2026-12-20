@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -152,7 +153,7 @@ func TestBlockedAddr(t *testing.T) {
 		"224.0.0.1", "239.255.255.250", "240.0.0.1", "255.255.255.255",
 		"::", "::1", "fe80::1", "fe80::1%eth0", "fc00::1", "fd12:3456::1", "ff02::1",
 		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::ffff:100.64.0.1", "::ffff:0.0.0.0",
-		"64:ff9b::7f00:1", "64:ff9b::808:808", "64:ff9b:1::1", "2002:7f00:1::1", "2002:808:808::1",
+		"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b:1::1", "2002:7f00:1::1", "2002:808:808::1",
 		"2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:db8::1",
 		"::127.0.0.1", "::10.0.0.1", "::169.254.169.254",
 	}
@@ -167,6 +168,7 @@ func TestBlockedAddr(t *testing.T) {
 	allowed := []string{
 		testPublicIP, testPublicIPAlt, "8.8.8.8", "100.63.255.255", "100.128.0.0",
 		"172.15.255.255", "172.32.0.0", "192.169.0.1", "2606:4700:4700::1111", "2a00:1450:4001::1",
+		"64:ff9b::808:808",
 		"::ffff:1.1.1.1",
 	}
 	for _, text := range allowed {
@@ -340,13 +342,41 @@ func TestDialViaProxyRefusesBlockedLiteral(t *testing.T) {
 	}
 
 	_, err = s.dial(context.Background(), ConnectRequest{Addr: "inside.test", Port: 443})
-	if errors.Is(err, errBlockedTarget) || lookup.calls() != 0 {
-		t.Fatalf("a name via proxy: error = %v after %d lookups, want it handed to the proxy", err, lookup.calls())
+	if !errors.Is(err, errBlockedTarget) {
+		t.Fatalf("a name resolving inside via proxy: error = %v, want %v", err, errBlockedTarget)
 	}
 	select {
 	case <-accepted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the name never reached the proxy")
+		t.Fatal("a name resolving inside reached the proxy")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// A name the exit cannot resolve, or resolves to a public address, goes
+	// to the proxy as it is.
+	for _, name := range []string{"unknown.test", "public.test"} {
+		lookup.answers["public.test"] = []net.IP{net.ParseIP(testPublicIP)}
+		if _, err = s.dial(context.Background(), ConnectRequest{Addr: name, Port: 443}); errors.Is(err, errBlockedTarget) {
+			t.Fatalf("%s via proxy was refused: %v", name, err)
+		}
+		select {
+		case <-accepted:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s never reached the proxy", name)
+		}
+	}
+}
+
+// Behind a proxy a name written as an address in a form a resolver reads is
+// judged as that address.
+func TestDialViaProxyJudgesAddressLikeNames(t *testing.T) {
+	for _, name := range []string{"127.1", "0177.0.0.1", "0x7f.1", "2130706433", "127.0.0.1.", "10.1", "0x7f000001", "169.254.169.254.", "0300.0250.0.1", "999.1.1.1"} {
+		s := &Server{resolver: &stubLookup{}, socksProxyAddr: "127.0.0.1", socksProxyPort: 1}
+		if _, err := s.dial(context.Background(), ConnectRequest{Addr: name, Port: 80}); !errors.Is(err, errBlockedTarget) {
+			t.Errorf("dial(%s) via proxy error = %v, want %v", name, err, errBlockedTarget)
+		}
+	}
+	if addr, ok, valid := looseIPv4("0x08.8.8.8"); !ok || !valid || addr.String() != "8.8.8.8" {
+		t.Errorf("looseIPv4(0x08.8.8.8) = %v %v %v", addr, ok, valid)
 	}
 }
 
@@ -476,6 +506,45 @@ func TestDispatchLogsNoDestination(t *testing.T) {
 	}
 }
 
+func withOwn(s *Server, addr netip.Addr) *Server {
+	s.own.Store(&[]netip.Addr{addr})
+	return s
+}
+
+// The server fills its list of own addresses at start and refreshes it: the
+// list holds the interface addresses, and Run is the one that learns them.
+func TestOwnAddressesAreLearnedAtStart(t *testing.T) {
+	nets, err := net.InterfaceAddrs()
+	if err != nil || len(nets) == 0 {
+		t.Skip("no interface addresses")
+	}
+	s := &Server{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.learnOwnAddrs(ctx, time.Hour)
+	checked := 0
+	for _, n := range nets {
+		if ipn, ok := n.(*net.IPNet); ok {
+			if addr, ok := netip.AddrFromSlice(ipn.IP); ok && !addr.IsUnspecified() {
+				checked++
+				if !s.isOwnAddr(addr) {
+					t.Errorf("own address %s is not in the list", addr)
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Skip("no usable interface address")
+	}
+	src, err := os.ReadFile("server.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "s.learnOwnAddrs(runCtx,") {
+		t.Fatal("Run no longer learns the host's own addresses")
+	}
+}
+
 // The host's own addresses are refused as targets, as a literal and as the
 // answer for a name; other public addresses still pass.
 func TestDialRefusesOwnAddresses(t *testing.T) {
@@ -483,7 +552,7 @@ func TestDialRefusesOwnAddresses(t *testing.T) {
 	lookup := &stubLookup{answers: map[string][]net.IP{"self.test": {net.ParseIP(testPublicIP)}}}
 	for _, host := range []string{testPublicIP, "::ffff:" + testPublicIP, "self.test"} {
 		rec := &dialRecorder{}
-		s := &Server{resolver: lookup, dialTarget: rec.dial, ownAddrs: []netip.Addr{own}}
+		s := withOwn(&Server{resolver: lookup, dialTarget: rec.dial}, own)
 		_, err := s.dial(context.Background(), ConnectRequest{Addr: host, Port: 22})
 		if !errors.Is(err, errBlockedTarget) {
 			t.Fatalf("dial(%s) error = %v, want %v", host, err, errBlockedTarget)
@@ -493,7 +562,7 @@ func TestDialRefusesOwnAddresses(t *testing.T) {
 		}
 	}
 	rec := &dialRecorder{}
-	s := &Server{resolver: lookup, dialTarget: rec.dial, ownAddrs: []netip.Addr{own}}
+	s := withOwn(&Server{resolver: lookup, dialTarget: rec.dial}, own)
 	if _, err := s.dial(context.Background(), ConnectRequest{Addr: testPublicIPAlt, Port: 443}); errors.Is(err, errBlockedTarget) {
 		t.Fatalf("dial(%s) refused: %v", testPublicIPAlt, err)
 	}

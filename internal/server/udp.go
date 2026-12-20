@@ -548,8 +548,10 @@ func (s *Server) resolveUDPTarget(endpoint udpwire.Endpoint, viaProxy bool) (udp
 		return udpDialTarget{}, udpwire.ErrInvalidEndpoint
 	}
 	if viaProxy && !isLiteral(endpoint.Host) {
-		if !s.unsafeAllowPrivateTargets && isLocalName(endpoint.Host) {
-			return udpDialTarget{}, errBlockedTarget
+		ctx, cancel := context.WithTimeout(s.udpBaseCtx(), udpLookupTimeout)
+		defer cancel()
+		if err := s.judgeProxyName(ctx, endpoint.Host); err != nil {
+			return udpDialTarget{}, err
 		}
 		return udpDialTarget{endpoint: endpoint}, nil
 	}

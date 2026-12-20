@@ -158,7 +158,7 @@ type signalingClient struct {
 	closeOnce     sync.Once
 }
 
-// wsReadLimit bounds one signalling frame: a hostile or compromised service
+// wsReadLimit bounds one signalling frame: a signalling peer
 // cannot make this process buffer more than that in one read.
 const wsReadLimit = 8 << 20
 

@@ -72,41 +72,63 @@ type PinGroup struct {
 	pinOnce sync.Once
 	pinCh   chan struct{}
 
-	// failMu guards failSec and fails: how many trial opens records that
-	// matched no ring key have cost in the current second, so a flood of
-	// junk costs a bounded amount of work a second, not a full ring per
-	// record.
-	failMu  sync.Mutex
-	failSec int64
-	fails   int
-	// now is the clock of that budget; nil means time.Now (tests set it).
+	// bucketMu guards the trial-open bucket below.
+	bucketMu     sync.Mutex
+	bucketTokens float64
+	bucketAt     time.Time
+	// now is the clock of that bucket; nil means time.Now (tests set it).
 	now func() time.Time
 }
 
-// maxPairOpensPerSecond is how many trial opens a group spends per second on
-// records that match no ring key, before it drops further ones unopened. It
-// is far above what a peer's own first records need (one open per ring key).
+// maxPairOpensPerSecond is the rate, and the capacity, of a group's bucket of
+// trial opens for records that match no ring key. It is far above what a
+// peer's own first records need (one open per ring key).
+//
+// A group that has not pinned yet spends one token per ring key tried on a
+// record that matches none, and refills continuously, so a record is admitted
+// whenever the bucket holds a token and pairing resumes as soon as the load
+// eases. Records arriving while it is empty are dropped without being opened
+// and counted (PairDropped). A group shared by several senders (a single-link
+// session before its first pin) still shares one bucket, so a sender that
+// keeps it empty can slow the others' first records; they are retried.
 const maxPairOpensPerSecond = 8192
 
-// pairBudget says whether this group may spend a trial against the ring now.
+//nolint:gochecknoglobals // process-wide counter, read by the stats endpoint
+var pairDropped atomic.Uint64
+
+// PairDropped is how many records were dropped unopened because their group's
+// bucket of trial opens was empty, since the process started.
+func PairDropped() uint64 { return pairDropped.Load() }
+
+// pairBudget says whether this group may spend a trial against the ring now,
+// and counts the record when it may not.
 func (g *PinGroup) pairBudget() bool {
 	now := time.Now
 	if g.now != nil {
 		now = g.now
 	}
-	sec := now().Unix()
-	g.failMu.Lock()
-	defer g.failMu.Unlock()
-	if sec != g.failSec {
-		g.failSec, g.fails = sec, 0
+	t := now()
+	g.bucketMu.Lock()
+	defer g.bucketMu.Unlock()
+	if g.bucketAt.IsZero() {
+		g.bucketTokens = maxPairOpensPerSecond
+	} else if dt := t.Sub(g.bucketAt).Seconds(); dt > 0 {
+		g.bucketTokens = min(maxPairOpensPerSecond, g.bucketTokens+dt*maxPairOpensPerSecond)
 	}
-	return g.fails < maxPairOpensPerSecond
+	g.bucketAt = t
+	if g.bucketTokens > 0 {
+		return true
+	}
+	pairDropped.Add(1)
+	return false
 }
 
+// noteFailure takes the opens a record that matched no key cost out of the
+// bucket; the balance may go below zero, by at most one capacity.
 func (g *PinGroup) noteFailure(opens int) {
-	g.failMu.Lock()
-	g.fails += opens
-	g.failMu.Unlock()
+	g.bucketMu.Lock()
+	g.bucketTokens = max(-maxPairOpensPerSecond, g.bucketTokens-float64(opens))
+	g.bucketMu.Unlock()
 }
 
 // NewPinGroup builds an unpinned group over a ring that never changes. The

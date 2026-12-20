@@ -10,31 +10,10 @@ set -e
 umask 077
 
 # The release this script builds. A tag of this repository, never a branch tip.
-# Override with OLCRTC_REF=<tag-or-branch> (or --branch=<ref>) when you mean to.
-OLCRTC_REF="${OLCRTC_REF:-v0.18.0}"
-
-# curl | bash feeds the script to bash over stdin, so bash is still reading
-# the rest of these lines from fd 0 while it executes earlier ones. Just
-# redirecting fd 0 to /dev/tty here would cut bash off from its own source
-# mid-script. Instead, when stdin is not a terminal, fetch a real copy of
-# the script to a file and re-exec that file with stdin pointed at the
-# terminal, so every `read -p` below works normally.
-if [ ! -t 0 ]; then
-    if [ ! -r /dev/tty ]; then
-        echo "[X] No interactive terminal available (stdin is not a tty and /dev/tty is unreadable)." >&2
-        exit 1
-    fi
-    tmp=$(mktemp -t olcrtc-install.XXXXXX)
-    curl -fsSL "https://raw.githubusercontent.com/ghostlane-project/olcrtc/$OLCRTC_REF/install.sh" -o "$tmp"
-    chmod +x "$tmp"
-    exec bash "$tmp" "$@" < /dev/tty
-fi
-
-echo "t.me/openlibrecommunity"
-
-RUN_ID=$(tr -dc 'a-z0-9' </dev/urandom | head -c 8)
-IMAGE_NAME="docker.io/library/golang:1.26-alpine3.22"
-REPO_URL="https://github.com/ghostlane-project/olcrtc.git"
+# The default names the release this script belongs to (the tag cut from the
+# commit that holds it), so a copy fetched or cloned at a release builds that
+# same release. Override with OLCRTC_REF=<tag-or-branch> or --branch=<ref>.
+OLCRTC_REF="${OLCRTC_REF:-v0.19.0}"
 BRANCH="$OLCRTC_REF"
 NO_CACHE=0
 
@@ -54,9 +33,59 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# curl | bash feeds the script to bash over stdin, so bash is still reading
+# the rest of these lines from fd 0 while it executes earlier ones. Just
+# redirecting fd 0 to /dev/tty here would cut bash off from its own source
+# mid-script. Instead, when stdin is not a terminal, fetch a real copy of
+# the script to a file and re-exec that file with stdin pointed at the
+# terminal, so every `read -p` below works normally. The copy comes from the
+# same ref the build uses; if it cannot be fetched the script stops, it never
+# falls back to another ref or branch.
+if [ ! -t 0 ]; then
+    if [ ! -r /dev/tty ]; then
+        echo "[X] No interactive terminal available (stdin is not a tty and /dev/tty is unreadable)." >&2
+        exit 1
+    fi
+    tmp=$(mktemp -t olcrtc-install.XXXXXX)
+    if ! curl -fsSL "https://raw.githubusercontent.com/ghostlane-project/olcrtc/$BRANCH/install.sh" -o "$tmp" || [ ! -s "$tmp" ]; then
+        rm -f "$tmp"
+        echo "[X] Could not fetch install.sh for ref '$BRANCH'. Nothing was installed." >&2
+        exit 1
+    fi
+    chmod +x "$tmp"
+    # Pass the ref on, so the copy builds the ref it was fetched from.
+    exec bash "$tmp" "$@" --branch="$BRANCH" < /dev/tty
+fi
+
+echo "t.me/openlibrecommunity"
+
+RUN_ID=$(tr -dc 'a-z0-9' </dev/urandom | head -c 8)
+IMAGE_NAME="docker.io/library/golang:1.26-alpine3.22"
+REPO_URL="https://github.com/ghostlane-project/olcrtc.git"
+
 echo "=== OlcRTC Install ==="
 echo ""
 echo "[*] Using ref: $BRANCH"
+
+# A re-run never silently installs an older release over a newer one: the ref
+# of the last successful install is kept, and an older tag is refused unless
+# OLCRTC_ALLOW_DOWNGRADE=1 is set.
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/olcrtc"
+STATE_FILE="$STATE_DIR/installed-ref"
+if [ -r "$STATE_FILE" ]; then
+    INSTALLED_REF=$(tr -d '[:space:]' < "$STATE_FILE")
+    echo "[*] Installed before: $INSTALLED_REF"
+    case "$INSTALLED_REF$BRANCH" in
+        v[0-9]*.[0-9]*.[0-9]*v[0-9]*.[0-9]*.[0-9]*)
+            NEWEST=$(printf '%s\n%s\n' "$INSTALLED_REF" "$BRANCH" | sort -V | tail -n 1)
+            if [ "$INSTALLED_REF" != "$BRANCH" ] && [ "$NEWEST" = "$INSTALLED_REF" ] && [ "${OLCRTC_ALLOW_DOWNGRADE:-0}" != "1" ]; then
+                echo "[X] $INSTALLED_REF is already installed and $BRANCH is older. Nothing was changed."
+                echo "    Use --branch=$INSTALLED_REF (or a newer tag), or set OLCRTC_ALLOW_DOWNGRADE=1 to go back."
+                exit 1
+            fi
+            ;;
+    esac
+fi
 echo "[*] ProofKit fork: multi-key, per-key stats, UDP relay"
 echo ""
 
@@ -576,6 +605,9 @@ podman run -d \
     sh -c "./olcrtc config.yaml"
 
 sleep 2
+
+mkdir -p "$STATE_DIR"
+printf '%s\n' "$BRANCH" > "$STATE_FILE"
 
 echo ""
 echo "[+] $MODE started successfully!"

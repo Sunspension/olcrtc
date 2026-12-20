@@ -62,3 +62,11 @@ full list.
 Engines before v0.11.0 were never tagged. v0.11.0 takes its minor number from
 the server build it is, so that the eleventh server build and v0.11 name the
 same engine. v0.11.1 is v0.11.0 with changes to the gate and the tests only.
+
+## Release notes that need an action
+
+- **v0.19.0**: a server whose `stats.listen` is not a loopback address (or is
+  malformed) now stops at start with an error, where it used to log and keep
+  running. Set `stats.allow_non_loopback: true` to keep a non-loopback address.
+  `127.0.0.1:<port>` is unchanged. `install.sh` builds the tag it belongs to
+  and stops instead of installing an older tag over a newer one.

@@ -77,9 +77,9 @@ func TestGroupedConnDropsRecordsUnderNoRingKey(t *testing.T) {
 	group := NewPinGroup(ringOf(t, pskA, pskB))
 	conn := NewGrouped(&stubLink{canSend: true}, group)
 	defer func() { _ = conn.Close() }()
-	conn.Push(sealedBy(t, keysFor(t, pskZ, cryptopkg.Client), "stranger"))
+	conn.Push(sealedBy(t, keysFor(t, pskZ, cryptopkg.Client), "nonmatching"))
 	if group.Pinned() != nil {
-		t.Fatal("a stranger's record pinned the group")
+		t.Fatal("a nonmatching's record pinned the group")
 	}
 	if got := conn.DecryptStats(); got.AuthFailed != 1 {
 		t.Fatalf("DecryptStats = %+v, want one authentication failure", got)
@@ -178,29 +178,61 @@ func TestPrePinnedPathMatchesTheOldBehaviour(t *testing.T) {
 	}
 }
 
-// Junk that matches no ring key is tried against the ring only up to a
-// budget a second; past it records are dropped unopened until the next
-// second, when a real peer pairs again.
-func TestPairStopsTryingAfterTheFailureBudget(t *testing.T) {
+// Records that match no ring key are tried against the ring from a bucket of
+// trial opens that refills continuously. At ten times the refill rate a
+// matching record still pairs within a bounded number of its own attempts, and
+// the records dropped unopened are counted.
+func TestPairBucketAdmitsAMatchingRecordUnderLoad(t *testing.T) {
 	group := NewPinGroup(ringOf(t, pskA, pskB))
 	now := time.Unix(1_700_000_000, 0)
 	group.now = func() time.Time { return now }
-	stranger := keysFor(t, pskZ, cryptopkg.Client)
+	nonmatching := keysFor(t, pskZ, cryptopkg.Client)
+	matching := keysFor(t, pskB, cryptopkg.Client)
 	aad := []byte(dataRecordAAD)
-	for i := range maxPairOpensPerSecond / 2 {
-		if _, err := group.pair(nil, sealedBy(t, stranger, "junk"), aad); !errors.Is(err, cryptopkg.ErrNoRingMatch) {
-			t.Fatalf("junk %d: %v", i, err)
+	before := PairDropped()
+	// Per millisecond: 41 non-matching records (2 opens each, about ten times
+	// the refill of 8192 a second). First 300 ms of them alone, which empties
+	// the bucket; then the same load with one attempt of the peer holding a
+	// key placed at a different point of each millisecond.
+	load := func(attemptAt int) bool {
+		now = now.Add(time.Millisecond)
+		for i := range 41 {
+			if i == attemptAt {
+				if _, err := group.pair(nil, sealedBy(t, matching, "hello"), aad); err == nil {
+					return true
+				}
+			}
+			_, _ = group.pair(nil, sealedBy(t, nonmatching, "x"), aad)
+		}
+		return false
+	}
+	for range 300 {
+		load(-1)
+	}
+	if PairDropped() == before {
+		t.Fatal("no record was counted as dropped at ten times the budget")
+	}
+	for attempt := 1; attempt <= 200; attempt++ {
+		if load(attempt % 41) {
+			if group.KeyID() != keyIDOf(t, pskB) {
+				t.Fatal("paired under the wrong key")
+			}
+			return
 		}
 	}
-	genuine := sealedBy(t, keysFor(t, pskB, cryptopkg.Client), "hello")
-	if _, err := group.pair(nil, genuine, aad); !errors.Is(err, cryptopkg.ErrNoRingMatch) || group.Pinned() != nil {
-		t.Fatalf("a record past the budget was opened: err = %v, pinned = %v", err, group.Pinned() != nil)
+	t.Fatal("a matching record did not pair within 200 attempts")
+}
+
+// A pinned group never touches the bucket.
+func TestPinnedGroupSkipsThePairBucket(t *testing.T) {
+	group := PrePinned(keysFor(t, pskA, cryptopkg.Server), "")
+	conn := NewGrouped(&stubLink{canSend: true}, group)
+	defer func() { _ = conn.Close() }()
+	before := PairDropped()
+	for range 3 * maxPairOpensPerSecond {
+		conn.Push(sealedBy(t, keysFor(t, pskZ, cryptopkg.Client), "x"))
 	}
-	now = now.Add(time.Second)
-	if _, err := group.pair(nil, sealedBy(t, keysFor(t, pskB, cryptopkg.Client), "hello"), aad); err != nil {
-		t.Fatalf("a real peer after the window: %v", err)
-	}
-	if group.KeyID() != keyIDOf(t, pskB) {
-		t.Fatal("the real peer did not pin its key")
+	if !group.bucketAt.IsZero() || PairDropped() != before {
+		t.Fatal("a pinned group used the pairing bucket")
 	}
 }

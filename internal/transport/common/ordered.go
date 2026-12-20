@@ -181,6 +181,9 @@ func (o *Ordered) store(fragment Fragment) [][]byte {
 		return nil
 	}
 	if fragment.Seq != o.next {
+		if old, held := o.held[fragment.Seq]; held {
+			o.bytes -= len(old) // the new message replaces the held one
+		}
 		o.held[fragment.Seq] = data
 		o.bytes += len(data)
 		return nil
